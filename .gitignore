@@ -1,0 +1,5 @@
+dist-win/
+*.exe
+core/vpn-doctor
+*.zip
+state.json

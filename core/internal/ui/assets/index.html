@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Умный VPN — Автопилот связи</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body data-state="off">
+  <!-- Живой фоновый свет (реагирует на состояние) -->
+  <div class="ambient" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="grid-overlay"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Главный экран (просто, красиво, понятно любому) -->
+    <main class="glass-card main-card">
+      <header class="top-bar">
+        <div class="brand">
+          <span class="brand-pulse" id="brandDot"></span>
+          <div>
+            <div class="brand-name">Умный VPN</div>
+            <div class="brand-sub" id="brandSub">Автопилот обхода</div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button class="pro-chip add-chip" id="quickAddBtn" type="button" title="Добавить ещё одну подписку в общий пул">
+            <span>+</span>
+            <span>Ключ</span>
+          </button>
+          <button class="pro-chip" id="proToggleBtn" type="button">
+            <span class="pro-chip-icon">⚙️</span>
+            <span id="proToggleLabel">Для профи</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Первый запуск: 1 поле для ключа -->
+      <section class="onboarding hidden" id="onboardingBox">
+        <div class="hero-badge">✨ Всё настроим за 5 секунд</div>
+        <h1>Вставьте ваш ключ</h1>
+        <p class="muted">Подойдёт ссылка от любого бота или сервиса — мы сами проверим все серверы, выкинем тормозные и настроим банки напрямую.</p>
+        <div class="input-glow">
+          <input id="firstSubInput" type="text" placeholder="happ://... или https://... или vless://..." autocomplete="off">
+          <button class="primary-btn" id="firstSubBtn" type="button">Подключить</button>
+        </div>
+        <div class="error-banner hidden" id="onboardingError"></div>
+      </section>
+
+      <!-- Основной экран -->
+      <section class="simple-panel hidden" id="simplePanel">
+        <div class="status-hero">
+          <div class="status-pill" id="statusPill">
+            <span class="status-pill-dot"></span>
+            <span id="statusPillText">Не защищено</span>
+          </div>
+          <div class="status-title" id="statusTitle">Интернет напрямую</div>
+          <div class="status-sub" id="statusSub">Нажмите на круг, чтобы включить автопилот</div>
+          <div class="timer-badge hidden" id="timerBadge">⏱ <span id="timerText">00:00:00</span></div>
+        </div>
+
+        <!-- Большая живая орбитальная кнопка -->
+        <div class="orb-stage">
+          <div class="radar-ring ring-1"></div>
+          <div class="radar-ring ring-2"></div>
+          <div class="radar-ring ring-3"></div>
+          <button class="power-btn" id="powerBtn" type="button" aria-label="Включить или выключить VPN">
+            <span class="power-core"></span>
+            <svg class="power-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v10"></path>
+              <path d="M18.4 6.6a9 9 0 1 1-12.77.04"></path>
+            </svg>
+            <span class="power-label" id="powerLabel">Включить</span>
+          </button>
+        </div>
+
+        <div class="error-banner hidden" id="mainError"></div>
+
+        <!-- Живая схема маршрута: сразу видно как работает умный обход -->
+        <div class="route-visual" id="routeVisual">
+          <div class="route-lane main-lane">
+            <div class="route-node">
+              <span class="node-ico">🏠</span>
+              <span>Вы</span>
+            </div>
+            <div class="route-pipe">
+              <span class="pipe-line"></span>
+              <span class="pipe-packet"></span>
+            </div>
+            <button class="route-server-btn" id="locationBtn" type="button" title="Нажмите, чтобы выбрать страну">
+              <span class="server-ico">⚡</span>
+              <span class="server-name" id="locationValue">Автовыбор</span>
+              <span class="server-caret">▾</span>
+            </button>
+            <div class="route-pipe">
+              <span class="pipe-line"></span>
+              <span class="pipe-packet delay"></span>
+            </div>
+            <div class="route-node">
+              <span class="node-ico">🌐</span>
+              <span>Мир</span>
+            </div>
+          </div>
+          <div class="route-lane direct-lane" id="ruSplitBadge">
+            <span class="direct-tag">🏦 Банки, Госуслуги и .ru идут напрямую без задержек</span>
+          </div>
+        </div>
+
+        <!-- Сводка живого автопилота (отличает от обычных клиентов) -->
+        <div class="autopilot-bar" id="autopilotBar">
+          <span class="autopilot-ico">🛡️</span>
+          <span id="autopilotText">Готово к проверке скорости</span>
+        </div>
+
+        <!-- Общий пул подписок: видно, что автопилот выбирает из всех сразу -->
+        <div class="pool-strip hidden" id="poolStrip">
+          <div class="pool-chips" id="poolChips"></div>
+          <button class="pool-add-btn" id="poolAddBtn" type="button">+ Подписка</button>
+        </div>
+
+        <!-- Кнопка мгновенного переключения при тормозах -->
+        <button class="turbo-switch-btn hidden" id="switchBackupBtn" type="button">
+          <span>🚀</span>
+          <span>Тормозит? Мгновенно переключить сервер</span>
+        </button>
+
+        <!-- Понятные сценарии «Что вы сейчас делаете?» -->
+        <div class="presets-block">
+          <div class="presets-title">Режим работы</div>
+          <div class="presets-grid" id="presetsGrid">
+            <button class="preset-card active" data-preset="balanced" type="button">
+              <span class="preset-ico">✨</span>
+              <span class="preset-name">Обычный</span>
+              <span class="preset-desc">На каждый день</span>
+            </button>
+            <button class="preset-card" data-preset="streaming" type="button">
+              <span class="preset-ico">🎬</span>
+              <span class="preset-name">Видео 4K</span>
+              <span class="preset-desc">YouTube без лагов</span>
+            </button>
+            <button class="preset-card" data-preset="gaming" type="button">
+              <span class="preset-ico">🎮</span>
+              <span class="preset-name">Игры / Звонки</span>
+              <span class="preset-desc">Минимальный пинг</span>
+            </button>
+            <button class="preset-card" data-preset="stealth" type="button">
+              <span class="preset-ico">🥷</span>
+              <span class="preset-name">Анти-ТСПУ</span>
+              <span class="preset-desc">Жёсткий обход</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Дружелюбная кнопка Сетевого доктора -->
+        <button class="doctor-btn" id="doctorBtn" type="button">
+          <span class="doctor-ico">🩺</span>
+          <span id="doctorBtnText">Не грузит? Проверить связь за 5 сек</span>
+        </button>
+
+        <!-- Карточка вердикта Сетевого доктора -->
+        <div class="verdict-card hidden" id="verdictCard">
+          <div class="verdict-header">
+            <span class="verdict-title">🩺 Сетевой доктор</span>
+            <button class="icon-close" id="closeVerdictBtn" type="button" aria-label="Закрыть">✕</button>
+          </div>
+          <div class="verdict-isp hidden" id="verdictIsp"></div>
+          <p class="verdict-text" id="verdictText"></p>
+          <ul class="verdict-checks" id="verdictChecks"></ul>
+        </div>
+      </section>
+    </main>
+
+    <!-- Скрытая панель для продвинутых пользователей -->
+    <aside class="glass-card pro-panel hidden" id="proPanel">
+      <div class="pro-header">
+        <div>
+          <h2>Инженерная панель</h2>
+          <p class="muted small">Мульти-подписки · 64 КБ тест против ТСПУ · маршруты · логи ядра</p>
+        </div>
+      </div>
+
+      <div class="pro-tabs">
+        <button class="tab-btn active" data-tab="servers" type="button">Серверы</button>
+        <button class="tab-btn" data-tab="subs" type="button">Подписки</button>
+        <button class="tab-btn" data-tab="routing" type="button">Маршруты</button>
+        <button class="tab-btn" data-tab="logs" type="button">Логи</button>
+      </div>
+
+      <!-- Вкладка: Серверы -->
+      <div class="tab-content" id="tab-servers">
+        <div class="pro-actions-row">
+          <button class="secondary-btn" id="probeAllBtn" type="button">⚡ Тест 64 КБ всех серверов</button>
+          <button class="secondary-btn" id="selectAutoBtn" type="button">✨ Автовыбор</button>
+        </div>
+        <div class="server-table-wrap">
+          <table class="server-table">
+            <thead>
+              <tr>
+                <th>Сервер</th>
+                <th>Протокол</th>
+                <th>64 КБ тест</th>
+                <th>Статус</th>
+              </tr>
+            </thead>
+            <tbody id="proServerRows"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Вкладка: Подписки -->
+      <div class="tab-content hidden" id="tab-subs">
+        <div class="input-glow compact">
+          <input id="proSubInput" type="text" placeholder="Добавить ещё подписку или ключ..." autocomplete="off">
+          <button class="primary-btn" id="proSubBtn" type="button">Добавить</button>
+        </div>
+        <div class="pro-actions-row">
+          <button class="secondary-btn" id="refreshSubsBtn" type="button">↻ Обновить все подписки</button>
+        </div>
+        <div class="subs-list" id="subsList"></div>
+      </div>
+
+      <!-- Вкладка: Маршруты -->
+      <div class="tab-content hidden" id="tab-routing">
+        <div class="setting-row" id="sysProxyRow">
+          <div>
+            <div class="setting-title">Системный прокси Windows</div>
+            <div class="muted small">Автоматически пускает трафик браузеров и приложений через VPN (без прав админа)</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleSystemProxy">
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Российские сайты напрямую</div>
+            <div class="muted small">.ru, .рф, банки, Госуслуги, маркетплейсы без туннеля</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleSplitRu">
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Исключать RU-узлы из автовыбора</div>
+            <div class="muted small">Автопилот выбирает зарубежные серверы (RU остаётся вручную)</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleExcludeRu">
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-block">
+          <label class="setting-title" for="directDomainsInput">Свои домены напрямую (через запятую)</label>
+          <div class="input-glow compact">
+            <input id="directDomainsInput" type="text" placeholder="например: 2ip.ru, mybank.com">
+            <button class="secondary-btn" id="saveSettingsBtn" type="button">Сохранить</button>
+          </div>
+        </div>
+
+        <div class="proxy-box">
+          <div class="muted small">Локальный прокси (HTTP + SOCKS5)</div>
+          <div class="proxy-addr-row">
+            <code id="proxyAddrCode">127.0.0.1:10808</code>
+            <button class="secondary-btn" id="copyProxyBtn" type="button">Копировать</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Вкладка: Логи -->
+      <div class="tab-content hidden" id="tab-logs">
+        <div class="pro-actions-row">
+          <button class="secondary-btn" id="refreshLogsBtn" type="button">↻ Обновить логи</button>
+        </div>
+        <pre class="logs-box" id="logsBox">Загрузка...</pre>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Простое модальное окно выбора страны -->
+  <div class="modal-backdrop hidden" id="locationModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Куда подключиться?</h3>
+        <button class="icon-close" id="closeModalBtn" type="button" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-list" id="simpleServerList"></div>
+    </div>
+  </div>
+
+  <!-- Простое модальное окно добавления подписки в общий пул -->
+  <div class="modal-backdrop hidden" id="addSubModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Добавить подписку в пул</h3>
+        <button class="icon-close" id="closeAddSubBtn" type="button" aria-label="Закрыть">✕</button>
+      </div>
+      <p class="muted small" style="margin: 0 0 8px;">Автопилот объединит серверы со всех ваших подписок в один пул и сам выберет самый быстрый и живой.</p>
+      <div class="input-glow compact">
+        <input id="quickSubInput" type="text" placeholder="happ://... или https://... или vless://..." autocomplete="off">
+        <button class="primary-btn" id="quickSubSubmitBtn" type="button">Добавить</button>
+      </div>
+      <div class="error-banner hidden" id="quickSubError"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
