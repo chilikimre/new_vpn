@@ -44,6 +44,7 @@ func DefaultSettings() Settings {
 
 // AppData is persisted on disk between sessions.
 type AppData struct {
+	LastNodeID string `json:"last_node_id,omitempty"`
 	Subscriptions []SubscriptionSource    `json:"subscriptions"`
 	Nodes         []model.Node            `json:"nodes"`
 	ProbeResults  []model.ProbeResult     `json:"probe_results"`

@@ -511,3 +511,9 @@ $('refreshLogsBtn').onclick = loadLogs;
 
 timerInterval = setInterval(updateTimer, 1000);
 refreshState().catch((e) => showToast(e.message));
+
+// Монитор меняет сервер в фоне — подтягиваем состояние.
+setInterval(async () => {
+  if (!appState || !appState.connected || appState.connecting) return;
+  try { appState = await api('/api/state'); render(); } catch (e) { /* приложение закрыто */ }
+}, 5000);

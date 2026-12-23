@@ -47,6 +47,7 @@ type Manager struct {
 	store          *state.Store
 	data           state.AppData
 	inst           *runner.Instance
+	auto           *auto
 	connectedSince *time.Time
 	connecting     bool
 	probing        bool
@@ -298,7 +299,9 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 	}
 	m.connecting = true
 	m.lastError = ""
-	needProbe := runProbe && (len(m.data.ProbeResults) == 0 || m.hasUnprobedNodesLocked())
+	nodes := append([]model.Node(nil), m.data.Nodes...)
+	last := m.data.LastNodeID
+	m.stopAutoLocked()
 	m.mu.Unlock()
 
 	defer func() {
@@ -307,15 +310,7 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 		m.mu.Unlock()
 	}()
 
-	if needProbe {
-		if _, err := m.ProbeNodes(ctx); err != nil {
-			m.setError(err.Error())
-			return m.Snapshot(), err
-		}
-	}
-
 	m.mu.Lock()
-	activeNodes := m.pickActiveNodesLocked()
 	settings := m.data.Settings
 	m.mu.Unlock()
 
@@ -327,21 +322,7 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 		DirectDomains:     settings.DirectDomains,
 		LogLevel:          "info",
 	}
-	cfgBytes, err := config.BuildSingBoxConfig(activeNodes, cfgOpts)
-	if err != nil {
-		m.setError(err.Error())
-		return m.Snapshot(), err
-	}
-
-	// Stop any previous instance before starting a fresh one.
-	m.mu.Lock()
-	if m.inst != nil {
-		_ = m.inst.Stop()
-		m.inst = nil
-	}
-	m.mu.Unlock()
-
-	inst, err := runner.Start(ctx, cfgBytes, settings.MixedPort, 6*time.Second)
+	au, inst, err := startAuto(ctx, nodes, cfgOpts, settings.SelectedNodeID, last, m.publish)
 	if err != nil {
 		m.setError(err.Error())
 		return m.Snapshot(), err
@@ -365,11 +346,10 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 	now := time.Now().UTC()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.inst = inst
+	m.inst, m.auto = inst, au
 	m.connectedSince = &now
 	m.sysProxyActive = sysProxyActive
-	m.activePool = len(activeNodes)
-	m.activeNodeName = m.resolveDisplayNameLocked()
+	m.publishLocked(au)
 	m.lastError = sysProxyWarn
 	return m.snapshotLocked(), nil
 }
@@ -382,10 +362,7 @@ func (m *Manager) Disconnect() StatusSnapshot {
 		_ = sysproxy.Disable()
 		m.sysProxyActive = false
 	}
-	if m.inst != nil {
-		_ = m.inst.Stop()
-		m.inst = nil
-	}
+	m.stopAutoLocked()
 	m.connectedSince = nil
 	m.activePool = 0
 	m.activeNodeName = ""
@@ -395,55 +372,63 @@ func (m *Manager) Disconnect() StatusSnapshot {
 // SwitchToBackup switches the active node to the next best healthy server (1-click "Тормозит? Переключить").
 func (m *Manager) SwitchToBackup(ctx context.Context) (StatusSnapshot, error) {
 	m.mu.Lock()
-	var candidates []model.Node
-	for _, r := range m.data.ProbeResults {
-		if !r.Reachable || r.Throttled {
-			continue
-		}
-		if m.data.Settings.ExcludeRUFromAuto && config.IsRussianNode(r.Node) {
-			continue
-		}
-		candidates = append(candidates, r.Node)
-	}
-	if len(candidates) == 0 {
-		for _, n := range m.data.Nodes {
-			if m.data.Settings.ExcludeRUFromAuto && config.IsRussianNode(n) {
-				continue
-			}
-			candidates = append(candidates, n)
-		}
-	}
-	if len(candidates) == 0 {
-		m.mu.Unlock()
-		return m.Snapshot(), fmt.Errorf("нет доступных резервных серверов")
-	}
-
-	curID := m.data.Settings.SelectedNodeID
-	nextIdx := 0
-	if curID == "" {
-		// Auto was using candidate[0], so switch to candidate[1] if available.
-		if len(candidates) > 1 {
-			nextIdx = 1
-		}
-	} else {
-		for i, c := range candidates {
-			if c.ID == curID {
-				nextIdx = (i + 1) % len(candidates)
-				break
-			}
-		}
-	}
-
-	m.data.Settings.SelectedNodeID = candidates[nextIdx].ID
-	_ = m.store.Save(m.data)
-	wasConnected := m.inst != nil
-	snap := m.snapshotLocked()
+	au := m.auto
+	m.data.Settings.SelectedNodeID = "" // возвращаем автовыбор
 	m.mu.Unlock()
-
-	if wasConnected {
-		return m.Connect(ctx, false)
+	if au != nil {
+		au.mu.Lock()
+		cur := au.active
+		au.mu.Unlock()
+		for _, n := range au.ranked() {
+			if n.ID != cur && au.probe(ctx, n, false, 4*time.Second).Reachable {
+				au.mu.Lock()
+				au.pinned = ""
+				delete(au.heavy, cur)
+				delete(au.light, cur)
+				au.mu.Unlock()
+				if err := au.use(n.ID); err != nil {
+					return m.Snapshot(), err
+				}
+				m.publish(au, context.Background())
+				return m.Snapshot(), nil
+			}
+		}
 	}
-	return snap, nil
+	return m.Snapshot(), fmt.Errorf("нет доступных резервных серверов")
+}
+
+func (m *Manager) stopAutoLocked() {
+	if m.auto != nil {
+		m.auto.cancel()
+		m.auto = nil
+	}
+	if m.inst != nil {
+		_ = m.inst.Stop()
+		m.inst = nil
+	}
+}
+
+func (m *Manager) publish(a *auto, ctx context.Context) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ctx.Err() == nil && m.auto == a {
+		m.publishLocked(a)
+	}
+}
+
+func (m *Manager) publishLocked(a *auto) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var res []model.ProbeResult
+	for _, r := range a.light {
+		res = append(res, r)
+	}
+	probe.SortResults(res)
+	m.data.ProbeResults = res
+	m.data.LastNodeID = a.active
+	m.activePool = len(a.ports)
+	m.activeNodeName = a.byID(a.active).Name
+	_ = m.store.Save(m.data)
 }
 
 // UpdateSettings persists new settings and reconnects if currently connected.

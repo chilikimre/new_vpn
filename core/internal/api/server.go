@@ -3,9 +3,11 @@ package api
 import (
 	"encoding/json"
 	"io/fs"
+	"net"
 	"net/http"
 	"strings"
 
+	"new-vpn/core/internal/model"
 	"new-vpn/core/internal/service"
 	"new-vpn/core/internal/state"
 	"new-vpn/core/internal/ui"
@@ -131,23 +133,37 @@ func NewHandler(mgr *service.Manager) http.Handler {
 		fileServer.ServeHTTP(w, r)
 	}))
 
-	return withLocalCORS(mux)
+	return localOnly(mux)
 }
 
-func withLocalCORS(next http.Handler) http.Handler {
+// localOnly не даёт чужим сайтам обращаться к API (CSRF, DNS rebinding).
+func localOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
+		host, _, err := net.SplitHostPort(r.Host)
+		origin := r.Header.Get("Origin")
+		if err != nil || (host != "127.0.0.1" && host != "localhost") || (origin != "" && origin != "http://"+r.Host) {
+			writeError(w, http.StatusForbidden, "Forbidden")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
+func redact(n *model.Node) { n.Auth, n.RawURI, n.Params = "", "", nil }
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
+	if snap, ok := payload.(service.StatusSnapshot); ok { // секреты в UI не нужны
+		for i := range snap.Subscriptions {
+			snap.Subscriptions[i].Input = ""
+		}
+		for i := range snap.Nodes {
+			redact(&snap.Nodes[i])
+		}
+		for i := range snap.ProbeResults {
+			redact(&snap.ProbeResults[i].Node)
+		}
+		payload = snap
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
