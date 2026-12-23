@@ -2,13 +2,18 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"new-vpn/core/internal/config"
 	"new-vpn/core/internal/model"
+	"new-vpn/core/internal/runner"
+	"new-vpn/core/internal/state"
 )
 
 func TestRaceRespectsWaitCancel(t *testing.T) {
@@ -115,4 +120,85 @@ func TestRankedRespectsPresets(t *testing.T) {
 	if got := a.ranked()[0].ID; got != "rel" {
 		t.Fatalf("stealth: expected rel first, got %s", got)
 	}
+}
+
+func TestConnectClearsConnectingInFinalSnapshot(t *testing.T) {
+	orig := startAutoFn
+	t.Cleanup(func() { startAutoFn = orig })
+
+	st, err := state.NewStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := model.Node{ID: "n1", Name: "TestNode", Protocol: model.ProtocolVLESS}
+	m := &Manager{
+		store: st,
+		data: state.AppData{
+			Nodes:    []model.Node{node},
+			Settings: state.DefaultSettings(),
+		},
+	}
+
+	t.Run("success", func(t *testing.T) {
+		startAutoFn = func(
+			ctx context.Context,
+			nodes []model.Node,
+			opts config.Options,
+			pinned, last, preset string,
+			onProgress func(ConnectProgress),
+			publish func(*auto, context.Context),
+		) (*auto, *runner.Instance, error) {
+			if onProgress != nil {
+				onProgress(ConnectProgress{Stage: "race", Message: "Поиск..."})
+			}
+			return &auto{
+				nodes:  nodes,
+				ports:  map[string]int{"n1": 10001},
+				active: "n1",
+				light:  map[string]model.ProbeResult{"n1": {Node: node, Reachable: true}},
+				cancel: func() {},
+			}, nil, nil
+		}
+
+		snap, err := m.Connect(context.Background(), false)
+		if err != nil {
+			t.Fatalf("Connect failed: %v", err)
+		}
+		if snap.Connecting {
+			t.Fatalf("expected final snapshot Connecting=false, got true")
+		}
+		if snap.ConnectProgress != nil {
+			t.Fatalf("expected final snapshot ConnectProgress=nil, got %+v", snap.ConnectProgress)
+		}
+		if m.connectCancel != nil {
+			t.Fatalf("expected connectCancel=nil after Connect")
+		}
+		if snap.ActiveNodeName != "TestNode" {
+			t.Fatalf("expected ActiveNodeName=TestNode, got %q", snap.ActiveNodeName)
+		}
+	})
+
+	t.Run("error", func(t *testing.T) {
+		startAutoFn = func(
+			ctx context.Context,
+			nodes []model.Node,
+			opts config.Options,
+			pinned, last, preset string,
+			onProgress func(ConnectProgress),
+			publish func(*auto, context.Context),
+		) (*auto, *runner.Instance, error) {
+			return nil, nil, errors.New("boom")
+		}
+
+		snap, err := m.Connect(context.Background(), false)
+		if err == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if snap.Connecting {
+			t.Fatalf("expected error snapshot Connecting=false, got true")
+		}
+		if snap.ConnectProgress != nil {
+			t.Fatalf("expected error snapshot ConnectProgress=nil, got %+v", snap.ConnectProgress)
+		}
+	})
 }

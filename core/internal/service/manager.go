@@ -262,6 +262,8 @@ func (m *Manager) Diagnose(ctx context.Context) (StatusSnapshot, error) {
 	return m.snapshotLocked(), nil
 }
 
+var startAutoFn = startAuto
+
 // Connect starts the sing-box tunnel using healthy nodes (or all nodes if not probed yet).
 func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, error) {
 	m.mu.Lock()
@@ -289,12 +291,16 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 	m.stopAutoLocked()
 	m.mu.Unlock()
 
-	defer func() {
-		cancel()
-		m.mu.Lock()
+	clearConnectLocked := func() {
 		m.connecting = false
 		m.connectCancel = nil
 		m.connectProgress = nil
+	}
+
+	defer func() {
+		cancel()
+		m.mu.Lock()
+		clearConnectLocked()
 		m.mu.Unlock()
 	}()
 
@@ -313,14 +319,20 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 		DirectDomains:     settings.DirectDomains,
 		LogLevel:          "info",
 	}
-	au, inst, err := startAuto(connectCtx, nodes, cfgOpts, settings.SelectedNodeID, last, settings.Preset, onProgress, m.publish)
+	au, inst, err := startAutoFn(connectCtx, nodes, cfgOpts, settings.SelectedNodeID, last, settings.Preset, onProgress, m.publish)
 	if err != nil {
+		m.mu.Lock()
+		clearConnectLocked()
 		if connectCtx.Err() != nil {
-			m.setError("")
-			return m.Snapshot(), fmt.Errorf("подключение отменено")
+			m.lastError = ""
+			snap := m.snapshotLocked()
+			m.mu.Unlock()
+			return snap, fmt.Errorf("подключение отменено")
 		}
-		m.setError(err.Error())
-		return m.Snapshot(), err
+		m.lastError = err.Error()
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		return snap, err
 	}
 
 	proxyAddr := fmt.Sprintf("127.0.0.1:%d", settings.MixedPort)
@@ -341,12 +353,15 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 	now := time.Now().UTC()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	clearConnectLocked()
 	m.inst, m.auto = inst, au
 	m.connectedSince = &now
 	m.sysProxyActive = sysProxyActive
 	m.publishLocked(au)
 	m.lastError = sysProxyWarn
-	go m.watchInstance(inst, au)
+	if inst != nil {
+		go m.watchInstance(inst, au)
+	}
 	return m.snapshotLocked(), nil
 }
 
