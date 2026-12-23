@@ -22,40 +22,43 @@ import (
 
 // StatusSnapshot is the complete state returned to the UI.
 type StatusSnapshot struct {
-	Connected       bool                       `json:"connected"`
-	Connecting      bool                       `json:"connecting"`
-	Probing         bool                       `json:"probing"`
-	Diagnosing      bool                       `json:"diagnosing"`
+	Connected            bool                       `json:"connected"`
+	Connecting           bool                       `json:"connecting"`
+	ConnectProgress      *ConnectProgress           `json:"connect_progress,omitempty"`
+	Probing              bool                       `json:"probing"`
+	Diagnosing           bool                       `json:"diagnosing"`
 	ConnectedSince       *time.Time                 `json:"connected_since,omitempty"`
 	ProxyAddress         string                     `json:"proxy_address"`
 	SystemProxySupported bool                       `json:"system_proxy_supported"`
 	SystemProxyActive    bool                       `json:"system_proxy_active"`
 	ActiveNodeName       string                     `json:"active_node_name"`
-	ActivePoolCount int                        `json:"active_pool_count"`
-	ActiveSummary   string                     `json:"active_summary"`
-	LastError       string                     `json:"last_error,omitempty"`
-	Subscriptions   []state.SubscriptionSource `json:"subscriptions"`
-	Nodes           []model.Node               `json:"nodes"`
-	ProbeResults    []model.ProbeResult        `json:"probe_results"`
-	LastDiagnosis   *model.DiagnosticReport    `json:"last_diagnosis,omitempty"`
-	Settings        state.Settings             `json:"settings"`
+	ActivePoolCount      int                        `json:"active_pool_count"`
+	ActiveSummary        string                     `json:"active_summary"`
+	LastError            string                     `json:"last_error,omitempty"`
+	Subscriptions        []state.SubscriptionSource `json:"subscriptions"`
+	Nodes                []model.Node               `json:"nodes"`
+	ProbeResults         []model.ProbeResult        `json:"probe_results"`
+	LastDiagnosis        *model.DiagnosticReport    `json:"last_diagnosis,omitempty"`
+	Settings             state.Settings             `json:"settings"`
 }
 
 // Manager coordinates subscriptions, probing, diagnostics, and the sing-box tunnel.
 type Manager struct {
-	mu             sync.Mutex
-	store          *state.Store
-	data           state.AppData
-	inst           *runner.Instance
-	auto           *auto
-	connectedSince *time.Time
-	connecting     bool
-	probing        bool
-	diagnosing     bool
-	sysProxyActive bool
-	activeNodeName string
-	activePool     int
-	lastError      string
+	mu              sync.Mutex
+	store           *state.Store
+	data            state.AppData
+	inst            *runner.Instance
+	auto            *auto
+	connectedSince  *time.Time
+	connecting      bool
+	connectCancel   context.CancelFunc
+	connectProgress *ConnectProgress
+	probing         bool
+	diagnosing      bool
+	sysProxyActive  bool
+	activeNodeName  string
+	activePool      int
+	lastError       string
 }
 
 // NewManager initializes the Manager and loads saved state.
@@ -74,33 +77,7 @@ func NewManager(store *state.Store) (*Manager, error) {
 func (m *Manager) Snapshot() StatusSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	connected := m.inst != nil
-	proxyAddr := fmt.Sprintf("127.0.0.1:%d", m.data.Settings.MixedPort)
-	activeName := m.activeNodeName
-	if activeName == "" {
-		activeName = m.resolveDisplayNameLocked()
-	}
-
-	return StatusSnapshot{
-		Connected:       connected,
-		Connecting:      m.connecting,
-		Probing:         m.probing,
-		Diagnosing:      m.diagnosing,
-		ConnectedSince:       m.connectedSince,
-		ProxyAddress:         proxyAddr,
-		SystemProxySupported: sysproxy.Supported(),
-		SystemProxyActive:    m.sysProxyActive,
-		ActiveNodeName:       activeName,
-		ActivePoolCount: m.activePool,
-		ActiveSummary:   m.buildActiveSummaryLocked(),
-		LastError:       m.lastError,
-		Subscriptions:   append([]state.SubscriptionSource(nil), m.data.Subscriptions...),
-		Nodes:           append([]model.Node(nil), m.data.Nodes...),
-		ProbeResults:    append([]model.ProbeResult(nil), m.data.ProbeResults...),
-		LastDiagnosis:   m.data.LastDiagnosis,
-		Settings:        m.data.Settings,
-	}
+	return m.snapshotLocked()
 }
 
 // AddSubscription parses and saves a new subscription URL, deep-link, or raw proxy URI list.
@@ -297,22 +274,36 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 		m.mu.Unlock()
 		return m.Snapshot(), fmt.Errorf("сначала добавьте подписку")
 	}
+	connectCtx, cancel := context.WithCancel(ctx)
 	m.connecting = true
+	m.connectCancel = cancel
+	m.connectProgress = &ConnectProgress{
+		Stage:   "validate",
+		Message: "Подготовка к подключению...",
+		Total:   len(m.data.Nodes),
+	}
 	m.lastError = ""
 	nodes := append([]model.Node(nil), m.data.Nodes...)
 	last := m.data.LastNodeID
+	settings := m.data.Settings
 	m.stopAutoLocked()
 	m.mu.Unlock()
 
 	defer func() {
+		cancel()
 		m.mu.Lock()
 		m.connecting = false
+		m.connectCancel = nil
+		m.connectProgress = nil
 		m.mu.Unlock()
 	}()
 
-	m.mu.Lock()
-	settings := m.data.Settings
-	m.mu.Unlock()
+	onProgress := func(p ConnectProgress) {
+		m.mu.Lock()
+		cp := p
+		m.connectProgress = &cp
+		m.mu.Unlock()
+	}
 
 	cfgOpts := config.Options{
 		MixedPort:         settings.MixedPort,
@@ -322,8 +313,12 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 		DirectDomains:     settings.DirectDomains,
 		LogLevel:          "info",
 	}
-	au, inst, err := startAuto(ctx, nodes, cfgOpts, settings.SelectedNodeID, last, m.publish)
+	au, inst, err := startAuto(connectCtx, nodes, cfgOpts, settings.SelectedNodeID, last, settings.Preset, onProgress, m.publish)
 	if err != nil {
+		if connectCtx.Err() != nil {
+			m.setError("")
+			return m.Snapshot(), fmt.Errorf("подключение отменено")
+		}
 		m.setError(err.Error())
 		return m.Snapshot(), err
 	}
@@ -351,13 +346,29 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 	m.sysProxyActive = sysProxyActive
 	m.publishLocked(au)
 	m.lastError = sysProxyWarn
+	go m.watchInstance(inst, au)
 	return m.snapshotLocked(), nil
 }
 
-// Disconnect stops the running sing-box tunnel and disables the OS system proxy.
+// CancelConnect aborts an in-progress connection attempt.
+func (m *Manager) CancelConnect() StatusSnapshot {
+	m.mu.Lock()
+	cancel := m.connectCancel
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return m.Snapshot()
+}
+
+// Disconnect stops the running sing-box tunnel (or cancels an active connection attempt)
+// and disables the OS system proxy.
 func (m *Manager) Disconnect() StatusSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.connectCancel != nil {
+		m.connectCancel()
+	}
 	if m.sysProxyActive || sysproxy.Supported() {
 		_ = sysproxy.Disable()
 		m.sysProxyActive = false
@@ -408,6 +419,40 @@ func (m *Manager) stopAutoLocked() {
 	}
 }
 
+// watchInstance tracks unexpected sing-box process termination and cleans up state and system proxy.
+func (m *Manager) watchInstance(inst *runner.Instance, au *auto) {
+	<-inst.Done()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.inst != inst {
+		return
+	}
+	if m.auto == au && au != nil {
+		au.cancel()
+		m.auto = nil
+	}
+	m.inst = nil
+	m.connectedSince = nil
+	m.activePool = 0
+	m.activeNodeName = ""
+	if m.sysProxyActive || sysproxy.Supported() {
+		_ = sysproxy.Disable()
+		m.sysProxyActive = false
+	}
+	msg := "Ядро sing-box неожиданно остановилось"
+	if logs := strings.TrimSpace(inst.Logs()); logs != "" {
+		lines := strings.Split(logs, "\n")
+		lastLine := strings.TrimSpace(lines[len(lines)-1])
+		if lastLine != "" {
+			if len(lastLine) > 160 {
+				lastLine = lastLine[:160] + "..."
+			}
+			msg += ": " + lastLine
+		}
+	}
+	m.lastError = msg
+}
+
 func (m *Manager) publish(a *auto, ctx context.Context) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -431,11 +476,12 @@ func (m *Manager) publishLocked(a *auto) {
 	_ = m.store.Save(m.data)
 }
 
-// UpdateSettings persists new settings and reconnects if currently connected.
+// UpdateSettings persists new settings and applies them live when possible (or reconnects).
 func (m *Manager) UpdateSettings(ctx context.Context, next state.Settings) (StatusSnapshot, error) {
 	m.mu.Lock()
+	prev := m.data.Settings
 	if next.MixedPort <= 0 || next.MixedPort > 65535 {
-		next.MixedPort = m.data.Settings.MixedPort
+		next.MixedPort = prev.MixedPort
 	}
 	if next.Preset == "" {
 		next.Preset = "balanced"
@@ -446,10 +492,61 @@ func (m *Manager) UpdateSettings(ctx context.Context, next state.Settings) (Stat
 	m.data.Settings = next
 	_ = m.store.Save(m.data)
 	wasConnected := m.inst != nil
+	au := m.auto
+	onlyPresetChanged := wasConnected && au != nil &&
+		prev.MixedPort == next.MixedPort &&
+		prev.SystemProxy == next.SystemProxy &&
+		prev.SplitRussia == next.SplitRussia &&
+		prev.ExcludeRUFromAuto == next.ExcludeRUFromAuto &&
+		prev.SelectedNodeID == next.SelectedNodeID &&
+		strings.Join(prev.DirectDomains, "\x00") == strings.Join(next.DirectDomains, "\x00")
+	if onlyPresetChanged {
+		au.setPolicy(policyForPreset(next.Preset))
+		// Если в новом режиме есть лучший уже проверенный узел — сразу пробуем перейти на него.
+		if next.SelectedNodeID == "" {
+			ranked := au.ranked()
+			au.mu.Lock()
+			cur := au.active
+			au.mu.Unlock()
+			if len(ranked) > 0 && ranked[0].ID != cur {
+				_ = au.use(ranked[0].ID)
+				m.publishLocked(au)
+			}
+		}
+	}
+	if !onlyPresetChanged && wasConnected && au != nil &&
+		prev.MixedPort == next.MixedPort &&
+		prev.SystemProxy == next.SystemProxy &&
+		prev.SplitRussia == next.SplitRussia &&
+		prev.ExcludeRUFromAuto == next.ExcludeRUFromAuto &&
+		prev.Preset == next.Preset &&
+		prev.SelectedNodeID != next.SelectedNodeID &&
+		strings.Join(prev.DirectDomains, "\x00") == strings.Join(next.DirectDomains, "\x00") {
+		if next.SelectedNodeID == "" {
+			au.mu.Lock()
+			au.pinned = ""
+			au.mu.Unlock()
+			m.publishLocked(au)
+			snap := m.snapshotLocked()
+			m.mu.Unlock()
+			return snap, nil
+		}
+		if au.ports[next.SelectedNodeID] != 0 {
+			au.mu.Lock()
+			au.pinned = next.SelectedNodeID
+			au.mu.Unlock()
+			if err := au.use(next.SelectedNodeID); err == nil {
+				m.publishLocked(au)
+				snap := m.snapshotLocked()
+				m.mu.Unlock()
+				return snap, nil
+			}
+		}
+	}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
 
-	if wasConnected {
+	if wasConnected && !onlyPresetChanged {
 		return m.Connect(ctx, false)
 	}
 	return snap, nil
@@ -483,24 +580,33 @@ func (m *Manager) snapshotLocked() StatusSnapshot {
 		activeName = m.resolveDisplayNameLocked()
 	}
 	return StatusSnapshot{
-		Connected:       connected,
-		Connecting:      m.connecting,
-		Probing:         m.probing,
-		Diagnosing:      m.diagnosing,
+		Connected:            connected,
+		Connecting:           m.connecting,
+		ConnectProgress:      copyConnectProgress(m.connectProgress),
+		Probing:              m.probing,
+		Diagnosing:           m.diagnosing,
 		ConnectedSince:       m.connectedSince,
 		ProxyAddress:         proxyAddr,
 		SystemProxySupported: sysproxy.Supported(),
 		SystemProxyActive:    m.sysProxyActive,
 		ActiveNodeName:       activeName,
-		ActivePoolCount: m.activePool,
-		ActiveSummary:   m.buildActiveSummaryLocked(),
-		LastError:       m.lastError,
-		Subscriptions:   append([]state.SubscriptionSource(nil), m.data.Subscriptions...),
-		Nodes:           append([]model.Node(nil), m.data.Nodes...),
-		ProbeResults:    append([]model.ProbeResult(nil), m.data.ProbeResults...),
-		LastDiagnosis:   m.data.LastDiagnosis,
-		Settings:        m.data.Settings,
+		ActivePoolCount:      m.activePool,
+		ActiveSummary:        m.buildActiveSummaryLocked(),
+		LastError:            m.lastError,
+		Subscriptions:        append([]state.SubscriptionSource(nil), m.data.Subscriptions...),
+		Nodes:                append([]model.Node(nil), m.data.Nodes...),
+		ProbeResults:         append([]model.ProbeResult(nil), m.data.ProbeResults...),
+		LastDiagnosis:        m.data.LastDiagnosis,
+		Settings:             m.data.Settings,
 	}
+}
+
+func copyConnectProgress(p *ConnectProgress) *ConnectProgress {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
 }
 
 func (m *Manager) mergeNodesLocked(incoming []model.Node) {

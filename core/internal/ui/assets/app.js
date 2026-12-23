@@ -2,6 +2,30 @@ let appState = null;
 let proOpen = false;
 let verdictDismissed = false;
 let timerInterval = null;
+let connectPoll = null;
+
+function startConnectPoll() {
+  stopConnectPoll();
+  connectPoll = setInterval(async () => {
+    if (!appState || !appState.connecting) {
+      stopConnectPoll();
+      return;
+    }
+    try {
+      const fresh = await api('/api/state');
+      appState = fresh;
+      render();
+      if (!fresh.connecting) stopConnectPoll();
+    } catch (e) { /* временная ошибка опроса */ }
+  }, 400);
+}
+
+function stopConnectPoll() {
+  if (connectPoll) {
+    clearInterval(connectPoll);
+    connectPoll = null;
+  }
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -87,10 +111,18 @@ function render() {
 
   if (isBusy) {
     powerBtn.className = 'power-btn busy';
-    powerLabel.textContent = 'Ищем...';
-    pillText.textContent = 'Проверка маршрута';
-    statusTitle.textContent = appState.probing ? 'Отсеиваем тормозные...' : 'Поднимаем туннель...';
-    statusSub.textContent = 'Качаем тестовые 64 КБ, чтобы выбрать реально быстрый сервер';
+    if (appState.connecting) {
+      const prog = appState.connect_progress;
+      powerLabel.textContent = 'Отмена';
+      pillText.textContent = 'Подключение';
+      statusTitle.textContent = 'Поднимаем туннель...';
+      statusSub.textContent = (prog && prog.message) ? prog.message : 'Подбираем первый рабочий сервер...';
+    } else {
+      powerLabel.textContent = 'Ищем...';
+      pillText.textContent = 'Проверка маршрута';
+      statusTitle.textContent = 'Отсеиваем тормозные...';
+      statusSub.textContent = 'Качаем тестовые 64 КБ, чтобы выбрать реально быстрый сервер';
+    }
   } else if (isOn) {
     powerBtn.className = 'power-btn connected';
     powerLabel.textContent = 'Выключить';
@@ -339,6 +371,7 @@ function escapeHtml(str) {
 async function refreshState() {
   appState = await api('/api/state');
   render();
+  if (appState && appState.connecting) startConnectPoll();
 }
 
 // События
@@ -367,20 +400,38 @@ $('quickSubSubmitBtn').onclick = async () => {
 };
 
 $('powerBtn').onclick = async () => {
-  if (!appState || appState.connecting || appState.probing) return;
+  if (!appState || appState.probing) return;
+  if (appState.connecting) {
+    try {
+      showToast('Отменяем подключение...');
+      appState = await api('/api/connect/cancel', 'POST');
+    } catch (e) {
+      showToast(e.message);
+    }
+    render();
+    return;
+  }
   try {
     if (appState.connected) {
       appState = await api('/api/disconnect', 'POST');
       showToast('Защита выключена');
     } else {
       appState.connecting = true;
+      appState.connect_progress = { stage: 'validate', message: 'Подготовка к подключению...' };
       render();
-      appState = await api('/api/connect', 'POST', { probe: true });
-      showToast('Защита включена');
+      startConnectPoll();
+      try {
+        appState = await api('/api/connect', 'POST', { probe: true });
+        showToast('Защита включена');
+      } finally {
+        stopConnectPoll();
+      }
     }
   } catch (e) {
-    appState.connecting = false;
-    appState.last_error = e.message;
+    appState = await api('/api/state').catch(() => ({ ...appState, connecting: false }));
+    if (e.message !== 'подключение отменено') {
+      appState.last_error = e.message;
+    }
     showToast(e.message);
   }
   render();

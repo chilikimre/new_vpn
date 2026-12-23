@@ -23,6 +23,14 @@ var (
 	heavyURL = "https://speed.cloudflare.com/__down?bytes=262144"
 )
 
+// ConnectProgress описывает текущий этап подключения для UI.
+type ConnectProgress struct {
+	Stage   string `json:"stage"`             // "validate" | "start" | "last" | "race"
+	Message string `json:"message"`           // человекопонятный статус
+	Done    int    `json:"done,omitempty"`    // сколько узлов уже проверено
+	Total   int    `json:"total,omitempty"`   // всего узлов на этапе
+}
+
 // auto держит состояние живого туннеля и историю замеров.
 type auto struct {
 	mu          sync.Mutex
@@ -32,6 +40,7 @@ type auto struct {
 	api, secret string
 	excludeRU   bool
 	pinned      string
+	policy      presetPolicy
 	active      string
 	light       map[string]model.ProbeResult
 	heavy       map[string][]float64 // KB/s, 0 = провал
@@ -41,10 +50,28 @@ type auto struct {
 	cancel      context.CancelFunc
 }
 
+func (a *auto) getPolicy() presetPolicy {
+	a.mu.Lock()
+	p := a.policy
+	a.mu.Unlock()
+	if p.TickInterval <= 0 {
+		return policyForPreset("balanced")
+	}
+	return p
+}
+
+func (a *auto) setPolicy(p presetPolicy) {
+	a.mu.Lock()
+	a.policy = p
+	a.better = 0
+	a.mu.Unlock()
+}
+
 func (a *auto) probe(ctx context.Context, n model.Node, heavy bool, timeout time.Duration) model.ProbeResult {
+	p := a.getPolicy()
 	o := probe.TunnelOptions{Timeout: timeout, PayloadURL: lightURL, TargetBytes: probe.DefaultPayloadBytes}
 	if heavy {
-		o.PayloadURL, o.TargetBytes = heavyURL, 4*probe.DefaultPayloadBytes
+		o.PayloadURL, o.TargetBytes = p.HeavyURL, p.HeavyBytes
 	}
 	r := probe.ProbePort(ctx, n, a.ports[n.ID], o)
 	if ctx.Err() != nil {
@@ -77,10 +104,14 @@ func (a *auto) allowed(n model.Node) bool {
 	return a.ports[n.ID] != 0 && !(a.excludeRU && config.IsRussianNode(n))
 }
 
-// ranked возвращает живые узлы: сначала по скорости, затем по времени лёгкого теста.
+// ranked возвращает живые узлы с учётом активного пресета (balanced / streaming / gaming / stealth).
 func (a *auto) ranked() []model.Node {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	p := a.policy
+	if p.TickInterval <= 0 {
+		p = policyForPreset("balanced")
+	}
 	var out []model.Node
 	for _, n := range a.nodes {
 		if a.allowed(n) && a.light[n.ID].Reachable {
@@ -88,6 +119,16 @@ func (a *auto) ranked() []model.Node {
 		}
 	}
 	slices.SortStableFunc(out, func(x, y model.Node) int {
+		if p.PreferStealth {
+			if td := stealthTier(y) - stealthTier(x); td != 0 {
+				return td
+			}
+		}
+		if p.PreferLatency {
+			if ld := a.light[x.ID].DownloadMS - a.light[y.ID].DownloadMS; ld != 0 {
+				return int(ld)
+			}
+		}
 		if d := a.speed(y.ID) - a.speed(x.ID); d != 0 {
 			if d > 0 {
 				return 1
@@ -146,27 +187,58 @@ func (a *auto) busy() bool {
 	return y.DownloadTotal-x.DownloadTotal > 1<<20
 }
 
-// race проверяет все узлы и отдаёт первый рабочий; остальные допроверяются дальше.
-func (a *auto) race(ctx context.Context) (string, bool) {
-	found := make(chan string, len(a.nodes))
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
+// race проверяет все узлы и отдаёт первый рабочий; остальные допроверяются в фоне.
+// waitCtx ограничивает только ожидание первого рабочего узла (например, отмена пользователем),
+// а bgCtx управляет жизненным циклом фоновых проверок.
+func (a *auto) race(waitCtx, bgCtx context.Context, onProgress func(done, total int)) (string, bool) {
+	var testable []model.Node
 	for _, n := range a.nodes {
-		if a.ports[n.ID] == 0 {
-			continue
+		if a.ports[n.ID] != 0 {
+			testable = append(testable, n)
 		}
+	}
+	testable = orderCandidatesForRace(testable, a.getPolicy())
+	total := len(testable)
+	if total == 0 {
+		return "", false
+	}
+
+	found := make(chan string, total)
+	done := make(chan struct{})
+	var (
+		wg      sync.WaitGroup
+		progMu  sync.Mutex
+		doneCnt int
+	)
+	sem := make(chan struct{}, 8)
+	for _, n := range testable {
 		wg.Add(1)
-		go func() {
+		go func(node model.Node) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			if ctx.Err() == nil && a.probe(ctx, n, false, 4*time.Second).Reachable && a.allowed(n) {
-				found <- n.ID
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-bgCtx.Done():
+				return
 			}
-		}()
+			ok := bgCtx.Err() == nil && a.probe(bgCtx, node, false, 4*time.Second).Reachable && a.allowed(node)
+			if onProgress != nil {
+				progMu.Lock()
+				doneCnt++
+				d := doneCnt
+				progMu.Unlock()
+				onProgress(d, total)
+			}
+			if ok {
+				found <- node.ID
+			}
+		}(n)
 	}
 	go func() { wg.Wait(); close(done) }()
+
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+
 	select {
 	case id := <-found:
 		return id, true
@@ -177,7 +249,11 @@ func (a *auto) race(ctx context.Context) (string, bool) {
 		default:
 			return "", false
 		}
-	case <-time.After(10 * time.Second):
+	case <-waitCtx.Done():
+		return "", false
+	case <-bgCtx.Done():
+		return "", false
+	case <-timer.C:
 		return "", false
 	}
 }
@@ -191,9 +267,34 @@ func (a *auto) byID(id string) model.Node {
 	return model.Node{}
 }
 
-// monitor: активный раз в 20 с, топ-5 раз в минуту, все раз в 5 минут.
+// isBetterCandidate оценивает, стоит ли переходить с cur на cand при текущем пресете.
+func (a *auto) isBetterCandidateLocked(cand model.Node, cur string, p presetPolicy) bool {
+	if cand.ID == cur {
+		return false
+	}
+	if p.PreferStealth {
+		curNode := a.byID(cur)
+		if stealthTier(cand) > stealthTier(curNode) {
+			return true
+		}
+		if stealthTier(cand) < stealthTier(curNode) {
+			return false
+		}
+	}
+	if p.PreferLatency {
+		curMS := a.light[cur].DownloadMS
+		candMS := a.light[cand.ID].DownloadMS
+		if candMS > 0 && curMS > 0 && float64(curMS) > p.BetterMultiplier*float64(candMS) {
+			return true
+		}
+	}
+	return a.speed(cand.ID) > p.BetterMultiplier*a.speed(cur)
+}
+
+// monitor: проверяет активный сервер, топ-5 и весь пул по правилам выбранного пресета.
 func (a *auto) monitor(ctx context.Context, publish func()) {
-	t := time.NewTicker(20 * time.Second)
+	p := a.getPolicy()
+	t := time.NewTicker(p.TickInterval)
 	defer t.Stop()
 	for tick := 1; ; tick++ {
 		select {
@@ -201,6 +302,14 @@ func (a *auto) monitor(ctx context.Context, publish func()) {
 			return
 		case <-t.C:
 		}
+		curPolicy := a.getPolicy()
+		if curPolicy.TickInterval != p.TickInterval {
+			p = curPolicy
+			t.Reset(p.TickInterval)
+		} else {
+			p = curPolicy
+		}
+
 		a.mu.Lock()
 		cur := a.active
 		a.mu.Unlock()
@@ -211,10 +320,10 @@ func (a *auto) monitor(ctx context.Context, publish func()) {
 		} else {
 			a.fails++
 		}
-		dead := a.fails >= 2
+		dead := a.fails >= p.FailLimit
 		a.mu.Unlock()
-		if tick%15 == 0 && !a.busy() {
-			a.race(ctx)
+		if tick%p.FullEveryTicks == 0 && !a.busy() {
+			a.race(ctx, ctx, nil)
 		}
 		if a.pinned == "" && dead {
 			for _, n := range a.ranked() {
@@ -223,7 +332,7 @@ func (a *auto) monitor(ctx context.Context, publish func()) {
 					break
 				}
 			}
-		} else if tick%3 == 0 && !a.busy() {
+		} else if tick%p.HeavyEveryTicks == 0 && !a.busy() {
 			top := a.ranked()
 			top = top[:min(5, len(top))]
 			if !slices.ContainsFunc(top, func(n model.Node) bool { return n.ID == cur }) {
@@ -234,12 +343,12 @@ func (a *auto) monitor(ctx context.Context, publish func()) {
 			}
 			if best := a.ranked(); a.pinned == "" && len(best) > 0 {
 				a.mu.Lock()
-				if best[0].ID != cur && a.speed(best[0].ID) > 1.3*a.speed(cur) {
+				if a.isBetterCandidateLocked(best[0], cur, p) {
 					a.better++
 				} else {
 					a.better = 0
 				}
-				ok := a.better >= 2 && time.Since(a.switched) > time.Minute
+				ok := a.better >= p.BetterStreak && time.Since(a.switched) > p.SwitchCooldown
 				a.mu.Unlock()
 				if ok {
 					_ = a.use(best[0].ID)
@@ -252,25 +361,97 @@ func (a *auto) monitor(ctx context.Context, publish func()) {
 	}
 }
 
-// startAuto поднимает живой туннель и выбирает первый рабочий узел.
-func startAuto(ctx context.Context, nodes []model.Node, opts config.Options, pinned, last string, publish func(*auto, context.Context)) (*auto, *runner.Instance, error) {
-	key := make([]byte, 16)
-	_, _ = rand.Read(key)
-	// Узел с битыми параметрами уронил бы весь конфиг, отсеиваем.
-	var good []model.Node
+// filterValidNodes быстро отсеивает узлы с битыми параметрами.
+// В 99% случаев общий конфиг валиден с первого раза — тогда вызывается ровно 1 `sing-box check`.
+// Только если общий конфиг не прошёл проверку, рекурсивно делим список пополам (O(k log N)),
+// вместо того чтобы запускать N отдельных процессов sing-box.exe.
+func filterValidNodes(ctx context.Context, nodes []model.Node) ([]model.Node, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	var supported []model.Node
 	for _, n := range nodes {
-		c, err := config.BuildSingleNodeProbeConfig(n, 1080)
-		if err == nil && runner.CheckConfig(ctx, c) == nil {
-			good = append(good, n)
+		if _, ok := config.NodeToOutbound("check", n); ok {
+			supported = append(supported, n)
 		}
 	}
+	if len(supported) == 0 {
+		return nil, nil
+	}
+
+	entries := make([]config.MultiProbeEntry, len(supported))
+	for i, n := range supported {
+		entries[i] = config.MultiProbeEntry{Node: n, Port: 20000 + i}
+	}
+	if cfg, err := config.BuildMultiNodeProbeConfig(entries); err == nil {
+		if runner.CheckConfig(ctx, cfg) == nil {
+			return supported, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if len(supported) == 1 {
+		return nil, nil
+	}
+	mid := len(supported) / 2
+	left, err := filterValidNodes(ctx, supported[:mid])
+	if err != nil {
+		return nil, err
+	}
+	right, err := filterValidNodes(ctx, supported[mid:])
+	if err != nil {
+		return nil, err
+	}
+	return append(left, right...), nil
+}
+
+// startAuto поднимает живой туннель и выбирает первый рабочий узел.
+func startAuto(
+	ctx context.Context,
+	nodes []model.Node,
+	opts config.Options,
+	pinned, last, preset string,
+	onProgress func(ConnectProgress),
+	publish func(*auto, context.Context),
+) (*auto, *runner.Instance, error) {
+	report := func(p ConnectProgress) {
+		if onProgress != nil {
+			onProgress(p)
+		}
+	}
+
+	key := make([]byte, 16)
+	_, _ = rand.Read(key)
+
+	report(ConnectProgress{
+		Stage:   "validate",
+		Message: "Проверяем конфигурацию серверов...",
+		Total:   len(nodes),
+	})
+	good, err := filterValidNodes(ctx, nodes)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(good) == 0 {
+		return nil, nil, fmt.Errorf("нет ни одного корректного сервера в подписке")
+	}
+
 	ports, err := runner.FreePorts(len(good) + 1)
 	if err != nil {
 		return nil, nil, err
 	}
-	a := &auto{nodes: good, ports: map[string]int{}, secret: hex.EncodeToString(key),
-		api: fmt.Sprintf("127.0.0.1:%d", ports[len(good)]), excludeRU: opts.ExcludeRUFromAuto,
-		pinned: pinned, light: map[string]model.ProbeResult{}, heavy: map[string][]float64{}}
+	a := &auto{
+		nodes:     good,
+		ports:     map[string]int{},
+		secret:    hex.EncodeToString(key),
+		api:       fmt.Sprintf("127.0.0.1:%d", ports[len(good)]),
+		excludeRU: opts.ExcludeRUFromAuto,
+		pinned:    pinned,
+		policy:    policyForPreset(preset),
+		light:     map[string]model.ProbeResult{},
+		heavy:     map[string][]float64{},
+	}
 	if !slices.ContainsFunc(good, func(n model.Node) bool { return !config.IsRussianNode(n) }) {
 		a.excludeRU = false
 	}
@@ -284,21 +465,58 @@ func startAuto(ctx context.Context, nodes []model.Node, opts config.Options, pin
 			a.ports[n.ID] = ports[i]
 		}
 	}
+
+	report(ConnectProgress{
+		Stage:   "start",
+		Message: "Запускаем ядро sing-box...",
+		Total:   len(good),
+	})
 	inst, err := runner.Start(ctx, cfg, opts.MixedPort, 6*time.Second)
 	if err != nil {
 		return nil, nil, err
 	}
+
 	id := pinned
-	if id == "" && a.ports[last] != 0 && a.probe(ctx, a.byID(last), false, 2*time.Second).Reachable {
-		id = last
+	if id == "" && a.ports[last] != 0 {
+		lastNode := a.byID(last)
+		report(ConnectProgress{
+			Stage:   "last",
+			Message: fmt.Sprintf("Пробуем прошлый сервер (%s)...", lastNode.Name),
+			Total:   len(good),
+		})
+		if a.probe(ctx, lastNode, false, 2*time.Second).Reachable {
+			id = last
+		}
 	}
+	if ctx.Err() != nil {
+		_ = inst.Stop()
+		return nil, nil, ctx.Err()
+	}
+
 	bg, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	if a.ports[id] == 0 {
+		report(ConnectProgress{
+			Stage:   "race",
+			Message: fmt.Sprintf("Ищем первый рабочий сервер (0/%d)...", len(good)),
+			Done:    0,
+			Total:   len(good),
+		})
 		var ok bool
-		if id, ok = a.race(bg); !ok {
+		id, ok = a.race(ctx, bg, func(done, total int) {
+			report(ConnectProgress{
+				Stage:   "race",
+				Message: fmt.Sprintf("Ищем первый рабочий сервер (%d/%d)...", done, total),
+				Done:    done,
+				Total:   total,
+			})
+		})
+		if !ok {
 			cancel()
 			_ = inst.Stop()
+			if ctx.Err() != nil {
+				return nil, nil, fmt.Errorf("подключение отменено")
+			}
 			return nil, nil, fmt.Errorf("ни один сервер не прошёл тест 64 КБ")
 		}
 	}

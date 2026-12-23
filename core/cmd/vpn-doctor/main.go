@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -104,12 +105,41 @@ func runUI(args []string) {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancelApp := context.WithCancel(sigCtx)
+	defer cancelApp()
+
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			mgr.Disconnect()
+		})
+	}
+	defer cleanup()
+
+	installShutdownHook(func() {
+		cleanup()
+		cancelApp()
+	})
+
+	stopTrayRaw := startSystemTray(
+		"Умный VPN — Автопилот связи",
+		func() { openUIWindow(uiURL) },
+		func() { mgr.Disconnect() },
+		func() {
+			cleanup()
+			cancelApp()
+		},
+	)
+	var trayOnce sync.Once
+	stopTray := func() { trayOnce.Do(stopTrayRaw) }
+	defer stopTray()
 
 	go func() {
 		<-ctx.Done()
-		mgr.Disconnect()
+		cleanup()
+		stopTray()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)

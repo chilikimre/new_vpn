@@ -74,6 +74,10 @@ func NewHandler(mgr *service.Manager) http.Handler {
 		writeJSON(w, http.StatusOK, snap)
 	})
 
+	mux.HandleFunc("POST /api/connect/cancel", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, mgr.CancelConnect())
+	})
+
 	mux.HandleFunc("POST /api/disconnect", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, mgr.Disconnect())
 	})

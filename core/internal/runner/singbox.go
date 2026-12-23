@@ -97,7 +97,8 @@ type Instance struct {
 	cfgPath string
 	port    int
 	stderr  safeBuffer
-	done    chan error
+	done    chan struct{}
+	exitErr error
 	once    sync.Once
 }
 
@@ -129,7 +130,7 @@ func Start(ctx context.Context, cfgJSON []byte, port int, startupTimeout time.Du
 		cmd:     cmd,
 		cfgPath: cfgPath,
 		port:    port,
-		done:    make(chan error, 1),
+		done:    make(chan struct{}),
 	}
 	cmd.Stderr = &inst.stderr
 	cmd.Stdout = &inst.stderr
@@ -140,7 +141,8 @@ func Start(ctx context.Context, cfgJSON []byte, port int, startupTimeout time.Du
 	}
 
 	go func() {
-		inst.done <- cmd.Wait()
+		inst.exitErr = cmd.Wait()
+		close(inst.done)
 	}()
 
 	// Wait until the local proxy port is ready or process exits.
@@ -148,11 +150,11 @@ func Start(ctx context.Context, cfgJSON []byte, port int, startupTimeout time.Du
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	for time.Now().Before(deadline) {
 		select {
-		case err := <-inst.done:
+		case <-inst.done:
 			_ = os.Remove(cfgPath)
 			msg := strings.TrimSpace(inst.stderr.String())
-			if msg == "" && err != nil {
-				msg = err.Error()
+			if msg == "" && inst.exitErr != nil {
+				msg = inst.exitErr.Error()
 			}
 			return nil, fmt.Errorf("sing-box exited early: %s", msg)
 		case <-ctx.Done():
@@ -183,9 +185,15 @@ func (i *Instance) Logs() string {
 	return strings.TrimSpace(i.stderr.String())
 }
 
-// Wait blocks until the sing-box process exits.
+// Done returns a channel that is closed when sing-box exits.
+func (i *Instance) Done() <-chan struct{} {
+	return i.done
+}
+
+// Wait blocks until the sing-box process exits and returns its exit error.
 func (i *Instance) Wait() error {
-	return <-i.done
+	<-i.done
+	return i.exitErr
 }
 
 // Stop terminates the sing-box process and removes its temporary config file.
