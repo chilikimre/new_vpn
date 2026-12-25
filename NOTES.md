@@ -1,10 +1,21 @@
 # Блокнот разработки `new-vpn` (Умный VPN / Автопилот связи)
 
-Обновлено: 24.12.2026
+Обновлено: 25.12.2026
 
 ---
 
-## 1. Что сделано (итоги на 24.12.2026)
+## 1. Что сделано (итоги на 25.12.2026)
+
+### Фикс UI и RU split-tunneling (25.12.2026)
+- **Единый опрос состояния в UI (`core/internal/ui/assets/app.js`)**:
+  - Заменили два разрозненных `setInterval` на последовательный `setTimeout`-цикл (`scheduleStatePoll` / `pollStateOnce`): опрос `/api/state` раз в **1 с** при `connecting`/`probing` и раз в **5 с** в остальных состояниях.
+  - Добавлены защита от гонок `stateSeq`, `cache: 'no-store'`, обработка обрыва `POST /api/connect` при уже поднятом туннеле и защита поля `directDomainsInput` от перезаписи во время ввода.
+- **Фикс `.рф` в RU split-tunneling (`core/internal/config/singbox.go`, `core/internal/sysproxy/sysproxy_windows.go`)**:
+  - Добавлен punycode `.xn--p1ai` в `domain_suffix` для `direct` и `*.xn--p1ai` в `ProxyOverride` Windows (исправлена битая запись кириллицы `*.рф` через `reg add`).
+  - Добавлен тест `TestBuildLiveConfigSplitRussiaRules` (`core/internal/config/singbox_test.go`).
+- **Проверка и пересборка**:
+  - `node --check`, `go vet ./...`, `go test -count=1 ./...` проходят; пересобран `dist-win/vpn-doctor.exe` (7.7 МБ).
+  - На Windows проверены `ProxyOverride` (`*.ru;*.xn--p1ai;*.su`), работа VPN-прокси на `127.0.0.1:10808` и доступность `gosuslugi.ru`/`online.sberbank.ru`.
 
 ### Архитектура автопилота и P0 (быстрый старт и стабильность)
 - **Единый постоянный процесс `sing-box` (`internal/config/live.go`, `internal/service/auto.go`)**:
@@ -39,21 +50,13 @@
 
 ---
 
-## 2. Задачи на завтра (25.12.2026)
+## 2. Ближайшие задачи
 
-1. **[P0 / баг UI] Починить зависание статуса «Подключение» в `core/internal/ui/assets/app.js`**:
-   - **Симптом:** UI зависает на «Подключение», хотя VPN уже работает (после `F5` состояние отображается верно).
-   - **Что сделать:** опрашивать `/api/state` **раз в 1 секунду** при `connecting === true` и **раз в 5 секунд** при `connected`, перерисовывая экран. Заменить старый `setInterval`, который пропускает `connecting`.
-   - После фикса пересобрать `dist-win/vpn-doctor.exe`.
+1. **[P1 / роутинг по сервисам] Реализовать группы трафика (`direct` / `youtube` / `ai` / `proxy`)** по `TZ_service_routing.md` в отдельной ветке `feature/service-routing`.
 
-2. **[P0 / тест] Проверить работу RU-сайтов (split-tunneling) на Windows**:
-   - Убедиться, что `.ru`, `.рф`, банки и Госуслуги идут напрямую при включённом `vpn-doctor.exe`.
-
-3. **[P1 / мобильные клиенты] Сделать сборки для тестов на Android (APK) и iPhone (iOS)**:
+2. **[P1 / мобильные клиенты] Сделать сборки для тестов на Android (APK) и iPhone (iOS)**:
    - **Android (APK):** определить и собрать рабочий APK для тестирования (ядро `sing-box` / `libbox` + наш автопилот/UI или минимальный клиент под Android).
    - **iPhone (iOS):** подготовить вариант сборки/тестирования на iOS (учесть ограничения сборки iOS без macOS / вариант через GitHub Actions + AltStore/Sideloadly/TestFlight или конфиг-мост).
 
-4. **[P2 / Windows] Опциональный TUN-режим на Windows**:
+3. **[P2 / Windows] Опциональный TUN-режим на Windows**:
    - Добавить переключатель TUN (для игр, Discord и приложений, игнорирующих системный прокси) с опциональным повышением прав.
-
-5. **[P3 / git] Зафиксировать все изменения (P0–P2 + фикс UI) в git**.

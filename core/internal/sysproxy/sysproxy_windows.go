@@ -34,7 +34,7 @@ func Enable(proxyAddr string, bypassRU bool) error {
 		"172.31.*", "192.168.*", "<local>",
 	}
 	if bypassRU {
-		bypass = append(bypass, "*.ru", "*.рф", "*.su")
+		bypass = append(bypass, "*.ru", "*.xn--p1ai", "*.su")
 	}
 
 	if err := regAdd("ProxyServer", "REG_SZ", proxyAddr); err != nil {

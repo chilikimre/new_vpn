@@ -112,7 +112,7 @@ func BuildSingBoxConfig(nodes []model.Node, opts Options) ([]byte, error) {
 	if opts.SplitRussia {
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{
-				".ru", ".рф", ".su",
+				".ru", ".рф", ".xn--p1ai", ".su",
 				"gosuslugi.ru", "sberbank.ru", "tbank.ru", "tinkoff.ru",
 				"vtb.ru", "alfabank.ru", "yandex.ru", "ya.ru",
 				"ozon.ru", "wildberries.ru", "vk.com", "kinopoisk.ru",

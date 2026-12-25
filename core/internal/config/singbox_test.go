@@ -75,3 +75,69 @@ func TestBuildSingBoxConfigAndValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildLiveConfigSplitRussiaRules(t *testing.T) {
+	nodes := []model.Node{
+		{
+			ID:       "a1b2c3",
+			Name:     "DE-Reality",
+			Protocol: model.ProtocolVLESS,
+			Host:     "1.2.3.4",
+			Port:     443,
+			Auth:     "11111111-1111-1111-1111-111111111111",
+			Security: "reality",
+			SNI:      "www.google.com",
+			Params:   map[string]string{"pbk": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "sid": "01", "fp": "chrome"},
+		},
+	}
+
+	opts := DefaultOptions()
+	opts.DirectDomains = []string{"mybank.local"}
+	raw, _, err := BuildLiveConfig(nodes, opts, []int{19001}, "127.0.0.1:19090", "secret")
+	if err != nil {
+		t.Fatalf("BuildLiveConfig error: %v", err)
+	}
+
+	var parsed struct {
+		Route struct {
+			Final string           `json:"final"`
+			Rules []map[string]any `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	if parsed.Route.Final != "proxy" {
+		t.Fatalf("expected route.final=proxy, got %q", parsed.Route.Final)
+	}
+
+	foundRU := false
+	foundCustom := false
+	for _, r := range parsed.Route.Rules {
+		if r["outbound"] != "direct" {
+			continue
+		}
+		suffixes, ok := r["domain_suffix"].([]any)
+		if !ok {
+			continue
+		}
+		set := map[string]bool{}
+		for _, s := range suffixes {
+			if str, ok := s.(string); ok {
+				set[str] = true
+			}
+		}
+		if set[".ru"] && set[".xn--p1ai"] && set["gosuslugi.ru"] && set["sberbank.ru"] {
+			foundRU = true
+		}
+		if set["mybank.local"] {
+			foundCustom = true
+		}
+	}
+	if !foundRU {
+		t.Fatalf("expected RU direct rule with .ru, .xn--p1ai, gosuslugi.ru, sberbank.ru")
+	}
+	if !foundCustom {
+		t.Fatalf("expected custom DirectDomains direct rule")
+	}
+}

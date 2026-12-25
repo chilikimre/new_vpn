@@ -2,29 +2,40 @@ let appState = null;
 let proOpen = false;
 let verdictDismissed = false;
 let timerInterval = null;
-let connectPoll = null;
+let statePollTimer = null;
+let stateSeq = 0;
 
-function startConnectPoll() {
-  stopConnectPoll();
-  connectPoll = setInterval(async () => {
-    if (!appState || !appState.connecting) {
-      stopConnectPoll();
-      return;
-    }
-    try {
-      const fresh = await api('/api/state');
-      appState = fresh;
-      render();
-      if (!fresh.connecting) stopConnectPoll();
-    } catch (e) { /* временная ошибка опроса */ }
-  }, 400);
+function setAppState(next) {
+  stateSeq++;
+  appState = next;
+  render();
+  scheduleStatePoll();
 }
 
-function stopConnectPoll() {
-  if (connectPoll) {
-    clearInterval(connectPoll);
-    connectPoll = null;
+function scheduleStatePoll(delayMs) {
+  if (statePollTimer) {
+    clearTimeout(statePollTimer);
+    statePollTimer = null;
   }
+  if (!appState) return;
+  const delay = typeof delayMs === 'number'
+    ? delayMs
+    : (appState.connecting || appState.probing) ? 1000 : 5000;
+  statePollTimer = setTimeout(pollStateOnce, delay);
+}
+
+async function pollStateOnce() {
+  statePollTimer = null;
+  if (!appState) return;
+  const seq = stateSeq;
+  try {
+    const fresh = await api('/api/state');
+    if (seq === stateSeq) {
+      appState = fresh;
+      render();
+    }
+  } catch (e) { /* временная ошибка опроса */ }
+  scheduleStatePoll();
 }
 
 const $ = (id) => document.getElementById(id);
@@ -45,7 +56,7 @@ function showToast(text) {
 }
 
 async function api(path, method = 'GET', body = null) {
-  const opts = { method, headers: {} };
+  const opts = { method, headers: {}, cache: 'no-store' };
   if (body !== null) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -246,7 +257,10 @@ function renderProPanel() {
   $('toggleSystemProxy').checked = !!s.system_proxy;
   $('toggleSplitRu').checked = !!s.split_russia;
   $('toggleExcludeRu').checked = !!s.exclude_ru_auto;
-  $('directDomainsInput').value = (s.direct_domains || []).join(', ');
+  const domainsEl = $('directDomainsInput');
+  if (document.activeElement !== domainsEl) {
+    domainsEl.value = (s.direct_domains || []).join(', ');
+  }
   $('proxyAddrCode').textContent = appState.proxy_address || '127.0.0.1:10808';
 
   const tbody = $('proServerRows');
@@ -298,8 +312,7 @@ function renderProPanel() {
     `;
     div.querySelector('button').onclick = async () => {
       try {
-        appState = await api(`/api/subscriptions/${sub.id}`, 'DELETE');
-        render();
+        setAppState(await api(`/api/subscriptions/${sub.id}`, 'DELETE'));
         showToast('Подписка удалена');
       } catch (e) {
         showToast(e.message);
@@ -313,8 +326,7 @@ async function selectNode(nodeId) {
   $('locationModal').classList.add('hidden');
   try {
     const next = { ...appState.settings, selected_node_id: nodeId };
-    appState = await api('/api/settings', 'POST', next);
-    render();
+    setAppState(await api('/api/settings', 'POST', next));
     showToast(nodeId ? 'Переключили сервер' : 'Включён автопилот');
   } catch (e) {
     showToast(e.message);
@@ -325,8 +337,7 @@ async function selectPreset(preset) {
   if (!appState) return;
   try {
     const next = { ...appState.settings, preset };
-    appState = await api('/api/settings', 'POST', next);
-    render();
+    setAppState(await api('/api/settings', 'POST', next));
     showToast(PRESET_HINTS[preset] || 'Режим обновлён');
   } catch (e) {
     showToast(e.message);
@@ -339,9 +350,8 @@ async function addSubscriptionFrom(inputEl, errorEl) {
   if (errorEl) errorEl.classList.add('hidden');
   try {
     showToast('Загружаем серверы...');
-    appState = await api('/api/subscriptions', 'POST', { input: val });
+    setAppState(await api('/api/subscriptions', 'POST', { input: val }));
     inputEl.value = '';
-    render();
     showToast(`Готово! Найдено серверов: ${appState.nodes.length}`);
   } catch (e) {
     if (errorEl) {
@@ -369,9 +379,7 @@ function escapeHtml(str) {
 }
 
 async function refreshState() {
-  appState = await api('/api/state');
-  render();
-  if (appState && appState.connecting) startConnectPoll();
+  setAppState(await api('/api/state'));
 }
 
 // События
@@ -404,45 +412,46 @@ $('powerBtn').onclick = async () => {
   if (appState.connecting) {
     try {
       showToast('Отменяем подключение...');
-      appState = await api('/api/connect/cancel', 'POST');
+      setAppState(await api('/api/connect/cancel', 'POST'));
     } catch (e) {
       showToast(e.message);
     }
-    render();
     return;
   }
   try {
     if (appState.connected) {
-      appState = await api('/api/disconnect', 'POST');
+      setAppState(await api('/api/disconnect', 'POST'));
       showToast('Защита выключена');
     } else {
-      appState.connecting = true;
-      appState.connect_progress = { stage: 'validate', message: 'Подготовка к подключению...' };
-      render();
-      startConnectPoll();
-      try {
-        appState = await api('/api/connect', 'POST', { probe: true });
-        showToast('Защита включена');
-      } finally {
-        stopConnectPoll();
-      }
+      setAppState({
+        ...appState,
+        connecting: true,
+        connect_progress: { stage: 'validate', message: 'Подготовка к подключению...' },
+      });
+      const next = await api('/api/connect', 'POST', { probe: true });
+      setAppState(next);
+      showToast('Защита включена');
     }
   } catch (e) {
-    appState = await api('/api/state').catch(() => ({ ...appState, connecting: false }));
-    if (e.message !== 'подключение отменено') {
-      appState.last_error = e.message;
+    const fallback = await api('/api/state').catch(() => ({ ...appState, connecting: false }));
+    if (fallback.connected && !fallback.connecting) {
+      setAppState(fallback);
+      showToast('Защита включена');
+      return;
     }
+    if (e.message !== 'подключение отменено') {
+      fallback.last_error = e.message;
+    }
+    setAppState(fallback);
     showToast(e.message);
   }
-  render();
 };
 
 $('switchBackupBtn').onclick = async () => {
   if (!appState || appState.connecting) return;
   try {
     showToast('Переключаем на резервный сервер...');
-    appState = await api('/api/switch-backup', 'POST');
-    render();
+    setAppState(await api('/api/switch-backup', 'POST'));
     showToast(`Переключено: ${appState.active_node_name}`);
   } catch (e) {
     showToast(e.message);
@@ -465,15 +474,13 @@ $('locationModal').onclick = (e) => {
 $('doctorBtn').onclick = async () => {
   if (!appState || appState.diagnosing) return;
   verdictDismissed = false;
-  appState.diagnosing = true;
-  render();
+  setAppState({ ...appState, diagnosing: true });
   try {
-    appState = await api('/api/diagnose', 'POST');
+    setAppState(await api('/api/diagnose', 'POST'));
   } catch (e) {
+    setAppState({ ...appState, diagnosing: false });
     showToast(e.message);
   }
-  appState.diagnosing = false;
-  render();
 };
 
 $('closeVerdictBtn').onclick = () => {
@@ -499,24 +506,21 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
 });
 
 $('probeAllBtn').onclick = async () => {
-  appState.probing = true;
-  render();
+  setAppState({ ...appState, probing: true });
   try {
-    appState = await api('/api/probe', 'POST');
+    setAppState(await api('/api/probe', 'POST'));
     showToast('64 КБ проверка завершена');
   } catch (e) {
+    setAppState({ ...appState, probing: false });
     showToast(e.message);
   }
-  appState.probing = false;
-  render();
 };
 
 $('selectAutoBtn').onclick = () => selectNode('');
 
 $('refreshSubsBtn').onclick = async () => {
   try {
-    appState = await api('/api/subscriptions/refresh', 'POST');
-    render();
+    setAppState(await api('/api/subscriptions/refresh', 'POST'));
     showToast('Подписки обновлены');
   } catch (e) {
     showToast(e.message);
@@ -536,8 +540,7 @@ async function saveRoutingSettings() {
     direct_domains: domains,
   };
   try {
-    appState = await api('/api/settings', 'POST', next);
-    render();
+    setAppState(await api('/api/settings', 'POST', next));
     showToast('Настройки сохранены');
   } catch (e) {
     showToast(e.message);
@@ -562,9 +565,3 @@ $('refreshLogsBtn').onclick = loadLogs;
 
 timerInterval = setInterval(updateTimer, 1000);
 refreshState().catch((e) => showToast(e.message));
-
-// Монитор меняет сервер в фоне — подтягиваем состояние.
-setInterval(async () => {
-  if (!appState || !appState.connected || appState.connecting) return;
-  try { appState = await api('/api/state'); render(); } catch (e) { /* приложение закрыто */ }
-}, 5000);
