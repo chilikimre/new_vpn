@@ -28,14 +28,28 @@ class SmartVpnService : VpnService() {
         const val EXTRA_NODE_NAME = "node_name"
         const val EXTRA_SOCKS_PORT = "socks_port"
 
-        // Russian government apps that block access when routed through a VPN interface.
+        // Russian apps that block access or misbehave when their traffic goes through a VPN
+        // interface (Gosuslugi returns 403 / "turn off VPN"). Excluded packages are routed
+        // directly via Wi-Fi/mobile — their IP stays Russian, which is what these services expect.
         private val BYPASS_PACKAGES = listOf(
-            "ru.rostel",              // Госуслуги
-            "ru.rostel.gosuslugiauto", // Госуслуги Авто
-            "ru.rostel.dom",          // Госуслуги Дом
-            "ru.rostel.culture",      // Госуслуги Культура
-            "ru.gosuslugi.goskey",    // Госключ
-            "ru.gosuslugi.pos"        // Госуслуги Решаем вместе
+            // Госуслуги и родственные приложения Ростелекома
+            "ru.rostel",                  // Госуслуги
+            "ru.rostel.gosuslugiauto",    // Госуслуги Авто
+            "ru.rostel.dom",              // Госуслуги Дом
+            "ru.rostel.culture",          // Госуслуги Культура
+            "ru.gosuslugi.goskey",        // Госключ
+            "ru.gosuslugi.pos",           // Госуслуги Решаем вместе
+            // Банки (антивирусные/фрод-детекторы тоже ругаются на VPN)
+            "ru.sberbank.android",        // СберБанк Онлайн
+            "ru.sberbankpay",             // SberPay
+            "ru.tinkoff.mobile",          // Т-Банк
+            "ru.vtb.mobilebank",          // ВТБ Мобильный банк
+            "ru.alfabank.mobile.android", // Альфа-Банк
+            "ru.gazprombank.android",     // Газпромбанк
+            "ru.pt.mobile",               // Почта Банк
+            // Прочие сервисы, чувствительные к российскому IP
+            "ru.russianpost",             // Почта России
+            "ru.nalog.client"             // «Мой налог» / ФНС
         )
 
         @Volatile
