@@ -28,6 +28,16 @@ class SmartVpnService : VpnService() {
         const val EXTRA_NODE_NAME = "node_name"
         const val EXTRA_SOCKS_PORT = "socks_port"
 
+        // Russian government apps that block access when routed through a VPN interface.
+        private val BYPASS_PACKAGES = listOf(
+            "ru.rostel",              // Госуслуги
+            "ru.rostel.gosuslugiauto", // Госуслуги Авто
+            "ru.rostel.dom",          // Госуслуги Дом
+            "ru.rostel.culture",      // Госуслуги Культура
+            "ru.gosuslugi.goskey",    // Госключ
+            "ru.gosuslugi.pos"        // Госуслуги Решаем вместе
+        )
+
         @Volatile
         var isRunning: Boolean = false
             private set
@@ -93,6 +103,13 @@ class SmartVpnService : VpnService() {
         // Exclude our own app (including vpn-doctor & sing-box child processes) to prevent routing loops.
         runCatching { builder.addDisallowedApplication(packageName) }
             .onFailure { Log.w(TAG, "Failed to disallow self package", it) }
+
+        // Exclude Gosuslugi apps from the VPN tunnel so Android routes them directly
+        // and the apps do not detect an active VPN interface (403 / "turn off VPN").
+        for (pkg in BYPASS_PACKAGES) {
+            runCatching { builder.addDisallowedApplication(pkg) }
+                .onSuccess { Log.i(TAG, "Bypassed package from VPN: $pkg") }
+        }
 
         val tun = builder.establish()
         if (tun == null) {
