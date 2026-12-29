@@ -4,11 +4,28 @@ let verdictDismissed = false;
 let timerInterval = null;
 let statePollTimer = null;
 let stateSeq = 0;
+let lastBridgeConnected = null;
+let lastBridgeNode = '';
+
+function notifyAndroidBridge() {
+  const bridge = window.AndroidBridge;
+  if (!bridge || !appState) return;
+  const connected = !!appState.connected;
+  const nodeName = (appState.active_node_name || '').replace(/^Автовыбор · /, '');
+  if (connected !== lastBridgeConnected || (connected && nodeName !== lastBridgeNode)) {
+    lastBridgeConnected = connected;
+    lastBridgeNode = nodeName;
+    try {
+      bridge.onConnectionChanged(connected, nodeName);
+    } catch (e) { /* ignore */ }
+  }
+}
 
 function setAppState(next) {
   stateSeq++;
   appState = next;
   render();
+  notifyAndroidBridge();
   scheduleStatePoll();
 }
 
@@ -33,6 +50,7 @@ async function pollStateOnce() {
     if (seq === stateSeq) {
       appState = fresh;
       render();
+      notifyAndroidBridge();
     }
   } catch (e) { /* временная ошибка опроса */ }
   scheduleStatePoll();
@@ -423,6 +441,9 @@ $('powerBtn').onclick = async () => {
       setAppState(await api('/api/disconnect', 'POST'));
       showToast('Защита выключена');
     } else {
+      if (window.AndroidBridge && typeof window.AndroidBridge.ensureVpnPermission === 'function') {
+        try { window.AndroidBridge.ensureVpnPermission(); } catch (e) { /* ignore */ }
+      }
       setAppState({
         ...appState,
         connecting: true,

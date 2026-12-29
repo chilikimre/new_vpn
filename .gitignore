@@ -3,3 +3,8 @@ dist-win/
 core/vpn-doctor
 *.zip
 state.json
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/app/libs/*.aar
+mobile/android/app/src/main/jniLibs/

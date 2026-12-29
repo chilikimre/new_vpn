@@ -1,0 +1,205 @@
+package com.newvpn.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import hev.htproxy.TProxyService
+import java.io.File
+
+class SmartVpnService : VpnService() {
+
+    companion object {
+        private const val TAG = "SmartVpnService"
+        private const val CHANNEL_ID = "smart_vpn_channel"
+        private const val NOTIF_ID = 1001
+
+        const val ACTION_START = "com.newvpn.app.action.START_VPN"
+        const val ACTION_STOP = "com.newvpn.app.action.STOP_VPN"
+        const val ACTION_STOP_FROM_NOTIF = "com.newvpn.app.action.STOP_VPN_NOTIF"
+        const val EXTRA_NODE_NAME = "node_name"
+        const val EXTRA_SOCKS_PORT = "socks_port"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+    }
+
+    private var tunInterface: ParcelFileDescriptor? = null
+    private var activeNodeName: String = ""
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopTunnel(notifyCore = false)
+                return START_NOT_STICKY
+            }
+            ACTION_STOP_FROM_NOTIF -> {
+                stopTunnel(notifyCore = true)
+                return START_NOT_STICKY
+            }
+            else -> {
+                val nodeName = intent?.getStringExtra(EXTRA_NODE_NAME).orEmpty()
+                val socksPort = intent?.getIntExtra(EXTRA_SOCKS_PORT, 10808) ?: 10808
+                startOrUpdateTunnel(nodeName, socksPort)
+                return START_STICKY
+            }
+        }
+    }
+
+    override fun onRevoke() {
+        stopTunnel(notifyCore = true)
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        stopTunnel(notifyCore = false)
+        super.onDestroy()
+    }
+
+    private fun startOrUpdateTunnel(nodeName: String, socksPort: Int) {
+        activeNodeName = nodeName
+        ensureNotificationChannel()
+        val notif = buildNotification(nodeName)
+
+        if (tunInterface != null && isRunning) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, notif)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+
+        val builder = Builder()
+            .setSession(getString(R.string.app_name))
+            .setMtu(8500)
+            .setBlocking(false)
+            .addAddress("198.18.0.1", 32)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer("198.18.0.2")
+
+        // Exclude our own app (including vpn-doctor & sing-box child processes) to prevent routing loops.
+        runCatching { builder.addDisallowedApplication(packageName) }
+            .onFailure { Log.w(TAG, "Failed to disallow self package", it) }
+
+        val tun = builder.establish()
+        if (tun == null) {
+            Log.e(TAG, "VpnService.Builder.establish() returned null")
+            stopTunnel(notifyCore = false)
+            return
+        }
+        tunInterface = tun
+
+        val configFile = File(cacheDir, "tproxy.conf")
+        val configText = """
+            misc:
+              task-stack-size: 81920
+            tunnel:
+              mtu: 8500
+            socks5:
+              port: $socksPort
+              address: '127.0.0.1'
+              udp: 'udp'
+            mapdns:
+              address: 198.18.0.2
+              port: 53
+              network: 100.64.0.0
+              netmask: 255.192.0.0
+              cache-size: 10000
+        """.trimIndent() + "\n"
+
+        try {
+            configFile.writeText(configText)
+            val ok = TProxyService.TProxyStartService(configFile.absolutePath, tun.fd)
+            if (!ok) {
+                Log.e(TAG, "TProxyStartService returned false")
+                stopTunnel(notifyCore = false)
+                return
+            }
+            isRunning = true
+            Log.i(TAG, "TUN tunnel started -> 127.0.0.1:$socksPort")
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to start hev-socks5-tunnel", e)
+            stopTunnel(notifyCore = false)
+        }
+    }
+
+    private fun stopTunnel(notifyCore: Boolean) {
+        isRunning = false
+        runCatching {
+            if (TProxyService.TProxyIsRunning()) {
+                TProxyService.TProxyStopService()
+            }
+        }
+        runCatching { tunInterface?.close() }
+        tunInterface = null
+
+        if (notifyCore) {
+            CoreProcessManager.requestDisconnectAsync()
+        }
+
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.app_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Статус активного VPN-туннеля"
+                }
+                nm.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    private fun buildNotification(nodeName: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, SmartVpnService::class.java).apply {
+            action = ACTION_STOP_FROM_NOTIF
+        }
+        val stopPi = PendingIntent.getService(
+            this, 1, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val subtitle = if (nodeName.isNotBlank()) {
+            "Сервер: $nodeName"
+        } else {
+            "Автопилот активен"
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(subtitle)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setOngoing(true)
+            .setContentIntent(openPi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отключить", stopPi)
+            .build()
+    }
+}
