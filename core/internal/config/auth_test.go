@@ -31,9 +31,9 @@ func TestInboundAuthApplied(t *testing.T) {
 		ID:       "n1",
 		Name:     "Test 🇳🇱 Node",
 		Protocol: model.ProtocolVLESS,
-		Server:   "example.com",
+		Host:     "example.com",
 		Port:     443,
-		UUID:     "uuid-1",
+		Auth:     "uuid-1",
 	}
 	t.Setenv(EnvProxyUser, "nvuser")
 	t.Setenv(EnvProxyPass, "nvpassword123")

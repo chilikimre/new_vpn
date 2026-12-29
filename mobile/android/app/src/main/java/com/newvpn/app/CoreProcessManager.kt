@@ -55,6 +55,14 @@ object CoreProcessManager {
             return Result.success(Unit)
         }
 
+        // A dead core may have published ports from an earlier process. Never let a
+        // restart probe or load the WebView through those stale endpoints.
+        apiPort = 0
+        proxyPort = 0
+        apiToken = ""
+        proxyUser = ""
+        proxyPass = ""
+
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
         val doctorBin = File(nativeDir, "libvpn_doctor.so")
         val singBoxBin = File(nativeDir, "libsing_box.so")
