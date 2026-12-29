@@ -83,6 +83,19 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: gradle assembleDebug assembleRelease --no-daemon
 
+      - name: Verify release signing (apksigner)
+        run: |
+          BT=$(find "${ANDROID_HOME:-/usr/lib/android-sdk}/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$BT" ] || [ ! -x "$BT/apksigner" ]; then
+            echo "apksigner not found — extracting APK Signing Block cert via Python instead"
+            python3 .github/tools/apk_sig_cert.py mobile/android/app/build/outputs/apk/release/app-release.apk
+            exit 0
+          fi
+          "$BT/apksigner" verify --print-certs \
+            mobile/android/app/build/outputs/apk/release/app-release.apk | head -n 8
+          "$BT/apksigner" verify -v \
+            mobile/android/app/build/outputs/apk/release/app-release.apk | tail -n 5
+
       - name: Upload signed release APK
         uses: actions/upload-artifact@v4
         with:
