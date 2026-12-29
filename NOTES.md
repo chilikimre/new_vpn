@@ -19,7 +19,8 @@
   - `core/internal/service/auto.go` + `core/internal/runner/singbox.go` — `filterValidNodesDetail` сохраняет первую ошибку `sing-box check` и отдаёт её в текст ошибки UI; в логах больше не остаётся голых «unknown».
   - `core/internal/diagnostics/doctor.go` — «Сетевой доктор» использует `net.DefaultResolver` (иначе проверял `[::1]:53` и показывал ложный сбой DNS на Android).
 - **Госуслуги и банки в режиме Анти-ТСПУ**: приложения Госуслуг блокируют вход при активном VPN-интерфейсе (403 / «выключите VPN»). В `SmartVpnService` добавлен per-app bypass через `addDisallowedApplication`: `ru.rostel` (+Авто/Дом/Культура/Госключ/Решаем вместе), Сбер, Т-Банк, ВТБ, Альфа, ГПБ, Почта Банк, Почта России, «Мой налог». Исключённые пакеты идут напрямую (российский IP), остальной трафик — через туннель. Несуществующие пакеты молча пропускаются (`runCatching`).
-- **Статус**: сборка `f2d12cd` успешна; APK ждёт установки на телефон (`D:\new-vpn\dist-android\app-debug.apk`).
+- **Постоянная подпись release**: сгенерирован PKCS#12-кейст (RSA-2048, SHA-256, срок ~30 лет, alias `newvpn`, отпечаток `75:1D:5F:...:06:CB`). Ключ нигде не лежит в репозитории: бэкап в `D:\new-vpn-keystore\` (вне git), в CI попадает из GitHub Secrets (`ANDROID_KEYSTORE_B64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS`). `app/build.gradle.kts` создаёт signingConfig `release` только при наличии `ANDROID_KEYSTORE_FILE`; workflow собирает `assembleDebug assembleRelease` и отдаёт два артефакта: `new-vpn-android-release` (подписанный) и `new-vpn-android-debug`. Без секретов release подписывается debug-ключом (сборка не падает).
+- **Статус**: per-app bypass проверен на телефоне — Госуслуги работают (29.12). APK со сборкой `f2d12cd`: `D:\new-vpn\dist-android\app-debug.apk`.
 
 ### Фикс UI и RU split-tunneling (25.12.2026)
 - **Единый опрос состояния в UI (`core/internal/ui/assets/app.js`)**:

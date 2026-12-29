@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,6 +8,20 @@ plugins {
 android {
     namespace = "com.newvpn.app"
     compileSdk = 35
+
+    signingConfigs {
+        // Permanent release key. Material comes from env vars (CI: GitHub Secrets),
+        // never from the repository. Local builds without the key fall back to debug signing.
+        create("release") {
+            val ksFile = System.getenv("ANDROID_KEYSTORE_FILE")
+            if (!ksFile.isNullOrBlank() && File(ksFile).exists()) {
+                storeFile = file(ksFile)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "com.newvpn.app"
@@ -25,7 +41,12 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            val signed = System.getenv("ANDROID_KEYSTORE_FILE")?.let { File(it).exists() } == true
+            if (signed) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 
