@@ -141,3 +141,50 @@ func TestBuildLiveConfigSplitRussiaRules(t *testing.T) {
 		t.Fatalf("expected custom DirectDomains direct rule")
 	}
 }
+
+func TestAndroidConfigDNSAndNoAutoDetectInterface(t *testing.T) {
+	t.Setenv("NEWVPN_ANDROID", "1")
+	node := model.Node{
+		ID:       "a1b2c3",
+		Name:     "DE-Reality",
+		Protocol: model.ProtocolVLESS,
+		Host:     "example.com",
+		Port:     443,
+		Auth:     "11111111-1111-1111-1111-111111111111",
+		Security: "reality",
+		SNI:      "www.google.com",
+		Params:   map[string]string{"pbk": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "sid": "01", "fp": "chrome"},
+	}
+
+	configs := map[string][]byte{}
+	var err error
+	if configs["live"], _, err = BuildLiveConfig([]model.Node{node}, DefaultOptions(), []int{19001}, "127.0.0.1:19090", "secret"); err != nil {
+		t.Fatalf("BuildLiveConfig: %v", err)
+	}
+	if configs["multi"], err = BuildMultiNodeProbeConfig([]MultiProbeEntry{{Node: node, Port: 19002}}); err != nil {
+		t.Fatalf("BuildMultiNodeProbeConfig: %v", err)
+	}
+	if configs["single"], err = BuildSingleNodeProbeConfig(node, 19003); err != nil {
+		t.Fatalf("BuildSingleNodeProbeConfig: %v", err)
+	}
+
+	for name, raw := range configs {
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("%s unmarshal: %v", name, err)
+		}
+		if _, ok := parsed["dns"]; !ok {
+			t.Fatalf("%s: expected dns block on Android", name)
+		}
+		route, ok := parsed["route"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: missing route", name)
+		}
+		if route["default_domain_resolver"] != "dns-direct" {
+			t.Fatalf("%s: expected default_domain_resolver=dns-direct, got %v", name, route["default_domain_resolver"])
+		}
+		if _, hasAuto := route["auto_detect_interface"]; hasAuto {
+			t.Fatalf("%s: auto_detect_interface must be omitted on Android", name)
+		}
+	}
+}

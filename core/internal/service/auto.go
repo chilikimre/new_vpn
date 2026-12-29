@@ -366,8 +366,13 @@ func (a *auto) monitor(ctx context.Context, publish func()) {
 // Только если общий конфиг не прошёл проверку, рекурсивно делим список пополам (O(k log N)),
 // вместо того чтобы запускать N отдельных процессов sing-box.exe.
 func filterValidNodes(ctx context.Context, nodes []model.Node) ([]model.Node, error) {
+	good, _, err := filterValidNodesDetail(ctx, nodes)
+	return good, err
+}
+
+func filterValidNodesDetail(ctx context.Context, nodes []model.Node) ([]model.Node, error, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	var supported []model.Node
 	for _, n := range nodes {
@@ -376,34 +381,44 @@ func filterValidNodes(ctx context.Context, nodes []model.Node) ([]model.Node, er
 		}
 	}
 	if len(supported) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	entries := make([]config.MultiProbeEntry, len(supported))
 	for i, n := range supported {
 		entries[i] = config.MultiProbeEntry{Node: n, Port: 20000 + i}
 	}
-	if cfg, err := config.BuildMultiNodeProbeConfig(entries); err == nil {
-		if runner.CheckConfig(ctx, cfg) == nil {
-			return supported, nil
+	var checkErr error
+	cfg, err := config.BuildMultiNodeProbeConfig(entries)
+	if err == nil {
+		checkErr = runner.CheckConfig(ctx, cfg)
+		if checkErr == nil {
+			return supported, nil, nil
 		}
+	} else {
+		checkErr = err
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, checkErr, ctx.Err()
 	}
 	if len(supported) == 1 {
-		return nil, nil
+		return nil, checkErr, nil
 	}
 	mid := len(supported) / 2
-	left, err := filterValidNodes(ctx, supported[:mid])
+	left, leftCheckErr, err := filterValidNodesDetail(ctx, supported[:mid])
 	if err != nil {
-		return nil, err
+		return nil, checkErr, err
 	}
-	right, err := filterValidNodes(ctx, supported[mid:])
+	right, rightCheckErr, err := filterValidNodesDetail(ctx, supported[mid:])
 	if err != nil {
-		return nil, err
+		return nil, checkErr, err
 	}
-	return append(left, right...), nil
+	if leftCheckErr != nil {
+		checkErr = leftCheckErr
+	} else if rightCheckErr != nil {
+		checkErr = rightCheckErr
+	}
+	return append(left, right...), checkErr, nil
 }
 
 // startAuto поднимает живой туннель и выбирает первый рабочий узел.
@@ -429,11 +444,14 @@ func startAuto(
 		Message: "Проверяем конфигурацию серверов...",
 		Total:   len(nodes),
 	})
-	good, err := filterValidNodes(ctx, nodes)
+	good, checkErr, err := filterValidNodesDetail(ctx, nodes)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(good) == 0 {
+		if checkErr != nil {
+			return nil, nil, fmt.Errorf("нет ни одного корректного сервера в подписке (%v)", checkErr)
+		}
 		return nil, nil, fmt.Errorf("нет ни одного корректного сервера в подписке")
 	}
 

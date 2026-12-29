@@ -117,8 +117,7 @@ func (d *Doctor) checkDNS(ctx context.Context) model.CheckResult {
 	cctx, cancel := context.WithTimeout(ctx, d.Timeout)
 	defer cancel()
 
-	resolver := &net.Resolver{}
-	ips, err := resolver.LookupHost(cctx, "cloudflare.com")
+	ips, err := net.DefaultResolver.LookupHost(cctx, "cloudflare.com")
 	lat := time.Since(start).Milliseconds()
 	if err != nil || len(ips) == 0 {
 		return model.CheckResult{

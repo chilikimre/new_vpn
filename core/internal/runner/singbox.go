@@ -68,7 +68,11 @@ func CheckConfig(ctx context.Context, cfgJSON []byte) error {
 	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("sing-box check failed: %s", strings.TrimSpace(string(out)))
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("sing-box check failed: %s", msg)
 	}
 	return nil
 }

@@ -129,9 +129,11 @@ func BuildSingBoxConfig(nodes []model.Node, opts Options) ([]byte, error) {
 	}
 
 	route := map[string]any{
-		"rules":                 routeRules,
-		"final":                 "proxy",
-		"auto_detect_interface": true,
+		"rules": routeRules,
+		"final": "proxy",
+	}
+	if !isAndroidEnv() {
+		route["auto_detect_interface"] = true
 	}
 	cfg := map[string]any{
 		"log": map[string]any{
@@ -148,21 +150,38 @@ func BuildSingBoxConfig(nodes []model.Node, opts Options) ([]byte, error) {
 		"outbounds": allOutbounds,
 		"route":     route,
 	}
-	if os.Getenv("NEWVPN_ANDROID") == "1" {
-		cfg["dns"] = map[string]any{
-			"servers": []map[string]any{
-				{"type": "udp", "tag": "dns-direct", "server": "77.88.8.8"},
-				{"type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
-			},
-			"rules": []map[string]any{
-				{"domain_suffix": []string{".ru", ".xn--p1ai", ".su"}, "server": "dns-direct"},
-			},
-			"final": "dns-remote",
-		}
+	if isAndroidEnv() {
+		cfg["dns"] = androidLiveDNSConfig()
 		route["default_domain_resolver"] = "dns-direct"
 	}
 
 	return json.MarshalIndent(cfg, "", "  ")
+}
+
+func isAndroidEnv() bool {
+	return os.Getenv("NEWVPN_ANDROID") == "1"
+}
+
+func androidLiveDNSConfig() map[string]any {
+	return map[string]any{
+		"servers": []map[string]any{
+			{"type": "udp", "tag": "dns-direct", "server": "77.88.8.8"},
+			{"type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
+		},
+		"rules": []map[string]any{
+			{"domain_suffix": []string{".ru", ".xn--p1ai", ".su"}, "server": "dns-direct"},
+		},
+		"final": "dns-remote",
+	}
+}
+
+func androidDirectDNSConfig() map[string]any {
+	return map[string]any{
+		"servers": []map[string]any{
+			{"type": "udp", "tag": "dns-direct", "server": "77.88.8.8"},
+		},
+		"final": "dns-direct",
+	}
 }
 
 // MultiProbeEntry maps a single node to its dedicated local mixed port inside a shared sing-box instance.
@@ -209,17 +228,24 @@ func BuildMultiNodeProbeConfig(entries []MultiProbeEntry) ([]byte, error) {
 
 	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct"})
 
+	route := map[string]any{
+		"rules": rules,
+		"final": "direct",
+	}
+	if !isAndroidEnv() {
+		route["auto_detect_interface"] = true
+	}
 	cfg := map[string]any{
 		"log": map[string]any{
 			"level": "error",
 		},
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
-		"route": map[string]any{
-			"rules":                 rules,
-			"final":                 "direct",
-			"auto_detect_interface": true,
-		},
+		"route":     route,
+	}
+	if isAndroidEnv() {
+		cfg["dns"] = androidDirectDNSConfig()
+		route["default_domain_resolver"] = "dns-direct"
 	}
 
 	return json.Marshal(cfg)
@@ -232,6 +258,12 @@ func BuildSingleNodeProbeConfig(node model.Node, listenPort int) ([]byte, error)
 		return nil, fmt.Errorf("unsupported protocol for probe: %s", node.Protocol)
 	}
 
+	route := map[string]any{
+		"final": "probe-out",
+	}
+	if !isAndroidEnv() {
+		route["auto_detect_interface"] = true
+	}
 	cfg := map[string]any{
 		"log": map[string]any{
 			"level": "error",
@@ -248,10 +280,11 @@ func BuildSingleNodeProbeConfig(node model.Node, listenPort int) ([]byte, error)
 			ob,
 			{"type": "direct", "tag": "direct"},
 		},
-		"route": map[string]any{
-			"final":                 "probe-out",
-			"auto_detect_interface": true,
-		},
+		"route": route,
+	}
+	if isAndroidEnv() {
+		cfg["dns"] = androidDirectDNSConfig()
+		route["default_domain_resolver"] = "dns-direct"
 	}
 
 	return json.Marshal(cfg)
