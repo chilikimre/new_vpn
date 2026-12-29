@@ -1,9 +1,11 @@
 package com.newvpn.app
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.util.Log
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.URL
 import java.util.concurrent.Executors
 
@@ -48,6 +50,20 @@ object CoreProcessManager {
         env["SING_BOX_BIN"] = singBoxBin.absolutePath
         env["TMPDIR"] = context.cacheDir.absolutePath
         env["HOME"] = context.filesDir.absolutePath
+        env["NEWVPN_ANDROID"] = "1"
+
+        val certDirs = listOf(
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts"
+        ).filter { File(it).isDirectory }
+        if (certDirs.isNotEmpty()) {
+            env["SSL_CERT_DIR"] = certDirs.joinToString(":")
+        }
+
+        val dnsServers = detectActiveDns(context)
+        if (dnsServers.isNotEmpty()) {
+            env["NEWVPN_DNS"] = dnsServers.joinToString(",")
+        }
 
         return try {
             val started = pb.start()
@@ -121,5 +137,18 @@ object CoreProcessManager {
                 }
             }
         }
+    }
+
+    private fun detectActiveDns(context: Context): List<String> {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return emptyList()
+            val active = cm.activeNetwork ?: return emptyList()
+            val props = cm.getLinkProperties(active) ?: return emptyList()
+            props.dnsServers
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
     }
 }

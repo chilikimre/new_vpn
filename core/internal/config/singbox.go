@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	"new-vpn/core/internal/model"
@@ -127,6 +128,11 @@ func BuildSingBoxConfig(nodes []model.Node, opts Options) ([]byte, error) {
 		})
 	}
 
+	route := map[string]any{
+		"rules":                 routeRules,
+		"final":                 "proxy",
+		"auto_detect_interface": true,
+	}
 	cfg := map[string]any{
 		"log": map[string]any{
 			"level": opts.LogLevel,
@@ -140,11 +146,20 @@ func BuildSingBoxConfig(nodes []model.Node, opts Options) ([]byte, error) {
 			},
 		},
 		"outbounds": allOutbounds,
-		"route": map[string]any{
-			"rules":                 routeRules,
-			"final":                 "proxy",
-			"auto_detect_interface": true,
-		},
+		"route":     route,
+	}
+	if os.Getenv("NEWVPN_ANDROID") == "1" {
+		cfg["dns"] = map[string]any{
+			"servers": []map[string]any{
+				{"type": "udp", "tag": "dns-direct", "server": "77.88.8.8"},
+				{"type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
+			},
+			"rules": []map[string]any{
+				{"domain_suffix": []string{".ru", ".xn--p1ai", ".su"}, "server": "dns-direct"},
+			},
+			"final": "dns-remote",
+		}
+		route["default_domain_resolver"] = "dns-direct"
 	}
 
 	return json.MarshalIndent(cfg, "", "  ")

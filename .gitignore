@@ -1,5 +1,7 @@
 dist-win/
+dist-android/
 *.exe
+*.apk
 core/vpn-doctor
 *.zip
 state.json
