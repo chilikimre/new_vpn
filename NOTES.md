@@ -1,10 +1,25 @@
 # Блокнот разработки `new-vpn` (Умный VPN / Автопилот связи)
 
-Обновлено: 25.12.2026
+Обновлено: 29.12.2026
 
 ---
 
-## 1. Что сделано (итоги на 25.12.2026)
+## 1. Что сделано (итоги на 29.12.2026)
+
+### Android-клиент (APK) + GitHub Actions (29.12.2026)
+- **Проект `mobile/android/`** (Kotlin, `minSdk=29`, только `arm64-v8a`):
+  - `CoreProcessManager.kt` — запускает Go-ядро `libvpn_doctor.so` из `nativeLibraryDir` (`ui --addr 127.0.0.1:8799 --state filesDir/state.json`), пробрасывает `SING_BOX_BIN=libsing_box.so`, `NEWVPN_ANDROID=1`, `SSL_CERT_DIR` (CA из `/apex/com.android.conscrypt/cacerts`) и `NEWVPN_DNS` (DNS активной сети через `ConnectivityManager`).
+  - `SmartVpnService.kt` — `VpnService` + `hev-socks5-tunnel 2.21.0` (`aar`): TUN → SOCKS5 `127.0.0.1:10808`, `mapdns` на `198.18.0.2`, `addDisallowedApplication(self)` против петель, foreground-уведомление с кнопкой «Отключить».
+  - `MainActivity.kt` — `WebView` на `[http://127.0.0.1:8799](http://127.0.0.1:8799)` + JS-мост `AndroidBridge` (`onConnectionChanged`, `ensureVpnPermission`) — системный запрос VPN-разрешения прямо из кнопки «Включить» в нашем UI (`core/internal/ui/assets/app.js`).
+  - `useLegacyPackaging = true` — чтобы Android распаковывал нативные бинарники в `nativeLibraryDir` с правами на исполнение.
+- **CI `.github/workflows/android-apk.yml`**: на push в `core/**` / `mobile/android/**` (+ `workflow_dispatch`) собирает `vpn-doctor` (`GOOS=linux GOARCH=arm64 CGO_ENABLED=0`), качает `sing-box 1.14.11 android-arm64` и `hev-socks5-tunnel.aar 2.21.0`, отдаёт `app-debug.apk` артефактом (~37 МБ). Первый же запуск собрался успешно.
+- **Фиксы под Android после первых прогонов на телефоне**:
+  - `core/cmd/vpn-doctor/android_net.go` — резервный Go-резолвер (`NEWVPN_DNS` + 77.88.8.8/8.8.8.8/1.1.1.1): без `/etc/resolv.conf` подписки не грузились («не удалось загрузить подписку»).
+  - `core/internal/config/singbox.go` — при `NEWVPN_ANDROID=1` во все генераторы (`live`/`multi-probe`/`single-probe`) добавляется блок `dns` (`dns-direct` для `.ru`/`.xn--p1ai`/`.su`, `dns-remote` через прокси) и `default_domain_resolver`, а `auto_detect_interface` убирается (иначе `sing-box check` валил весь пул → «нет ни одного корректного сервера в подписке»).
+  - `core/internal/service/auto.go` + `core/internal/runner/singbox.go` — `filterValidNodesDetail` сохраняет первую ошибку `sing-box check` и отдаёт её в текст ошибки UI; в логах больше не остаётся голых «unknown».
+  - `core/internal/diagnostics/doctor.go` — «Сетевой доктор» использует `net.DefaultResolver` (иначе проверял `[::1]:53` и показывал ложный сбой DNS на Android).
+- **Госуслуги и банки в режиме Анти-ТСПУ**: приложения Госуслуг блокируют вход при активном VPN-интерфейсе (403 / «выключите VPN»). В `SmartVpnService` добавлен per-app bypass через `addDisallowedApplication`: `ru.rostel` (+Авто/Дом/Культура/Госключ/Решаем вместе), Сбер, Т-Банк, ВТБ, Альфа, ГПБ, Почта Банк, Почта России, «Мой налог». Исключённые пакеты идут напрямую (российский IP), остальной трафик — через туннель. Несуществующие пакеты молча пропускаются (`runCatching`).
+- **Статус**: сборка `f2d12cd` успешна; APK ждёт установки на телефон (`D:\new-vpn\dist-android\app-debug.apk`).
 
 ### Фикс UI и RU split-tunneling (25.12.2026)
 - **Единый опрос состояния в UI (`core/internal/ui/assets/app.js`)**:
@@ -54,9 +69,7 @@
 
 1. **[P1 / роутинг по сервисам] Реализовать группы трафика (`direct` / `youtube` / `ai` / `proxy`)** по `TZ_service_routing.md` в отдельной ветке `feature/service-routing`.
 
-2. **[P1 / мобильные клиенты] Сделать сборки для тестов на Android (APK) и iPhone (iOS)**:
-   - **Android (APK):** определить и собрать рабочий APK для тестирования (ядро `sing-box` / `libbox` + наш автопилот/UI или минимальный клиент под Android).
-   - **iPhone (iOS):** подготовить вариант сборки/тестирования на iOS (учесть ограничения сборки iOS без macOS / вариант через GitHub Actions + AltStore/Sideloadly/TestFlight или конфиг-мост).
+2. **[P1 / мобильные клиенты] iPhone (iOS)**: Android-APK готов (см. выше). Для iOS — подготовить вариант сборки/тестирования (GitHub Actions + AltStore/Sideloadly/TestFlight или конфиг-мост; на iOS нет аналога per-app bypass без NetworkExtension-профиля).
 
 3. **[P2 / Windows] Опциональный TUN-режим на Windows**:
    - Добавить переключатель TUN (для игр, Discord и приложений, игнорирующих системный прокси) с опциональным повышением прав.
