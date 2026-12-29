@@ -334,6 +334,9 @@ func probeThroughPort(ctx context.Context, node model.Node, port int, opts Tunne
 	defer cancel()
 
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
+	if auth := config.AuthFromEnv(); auth.Enabled() {
+		proxyURL.User = url.UserPassword(auth.Username, auth.Password)
+	}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyURL(proxyURL),
 		DisableKeepAlives:     true,

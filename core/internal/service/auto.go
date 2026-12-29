@@ -25,10 +25,10 @@ var (
 
 // ConnectProgress описывает текущий этап подключения для UI.
 type ConnectProgress struct {
-	Stage   string `json:"stage"`             // "validate" | "start" | "last" | "race"
-	Message string `json:"message"`           // человекопонятный статус
-	Done    int    `json:"done,omitempty"`    // сколько узлов уже проверено
-	Total   int    `json:"total,omitempty"`   // всего узлов на этапе
+	Stage   string `json:"stage"`           // "validate" | "start" | "last" | "race"
+	Message string `json:"message"`         // человекопонятный статус
+	Done    int    `json:"done,omitempty"`  // сколько узлов уже проверено
+	Total   int    `json:"total,omitempty"` // всего узлов на этапе
 }
 
 // auto держит состояние живого туннеля и историю замеров.
@@ -455,9 +455,14 @@ func startAuto(
 		return nil, nil, fmt.Errorf("нет ни одного корректного сервера в подписке")
 	}
 
-	ports, err := runner.FreePorts(len(good) + 1)
+	// Android: allocate one more port for the local proxy in the same pool as the probe
+	// inbounds, so the ephemeral ports can never collide with each other.
+	ports, err := runner.FreePorts(len(good) + 2)
 	if err != nil {
 		return nil, nil, err
+	}
+	if config.IsAndroid() {
+		opts.MixedPort = ports[len(good)+1]
 	}
 	a := &auto{
 		nodes:     good,

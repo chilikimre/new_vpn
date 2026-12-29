@@ -145,9 +145,17 @@ class MainActivity : AppCompatActivity() {
             val ready = CoreProcessManager.waitUntilReady(timeoutMs = 10000L)
             runOnUiThread {
                 if (ready) {
-                    webView.loadUrl(CoreProcessManager.UI_URL)
+                    // The token travels only in the URL fragment: browsers never send
+                    // fragments to the server, so it stays out of access logs.
+                    val token = CoreProcessManager.apiTokenValue()
+                    val url = if (token.isNotBlank()) {
+                        "${CoreProcessManager.uiUrl()}/#token=$token"
+                    } else {
+                        CoreProcessManager.uiUrl()
+                    }
+                    webView.loadUrl(url)
                 } else {
-                    loadingView.text = "Ядро не ответило на ${CoreProcessManager.UI_URL}.\nПерезапустите приложение."
+                    loadingView.text = "Ядро не ответило на ${CoreProcessManager.uiUrl()}.\nПерезапустите приложение."
                 }
             }
         }.apply {
@@ -157,10 +165,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpnService(nodeName: String) {
+        CoreProcessManager.refreshProxyPort()
+        val (user, pass) = CoreProcessManager.proxyCredentials()
         val intent = Intent(this, SmartVpnService::class.java).apply {
             action = SmartVpnService.ACTION_START
             putExtra(SmartVpnService.EXTRA_NODE_NAME, nodeName)
-            putExtra(SmartVpnService.EXTRA_SOCKS_PORT, 10808)
+            putExtra(SmartVpnService.EXTRA_SOCKS_PORT, CoreProcessManager.socksPort())
+            putExtra(SmartVpnService.EXTRA_SOCKS_USER, user)
+            putExtra(SmartVpnService.EXTRA_SOCKS_PASS, pass)
         }
         ContextCompat.startForegroundService(this, intent)
     }
@@ -184,17 +196,27 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun onConnectionChanged(connected: Boolean, nodeName: String?) {
+        fun onConnectionChanged(connected: Boolean, nodeName: String?, proxyPort: Int) {
             runOnUiThread {
                 val safeName = nodeName.orEmpty()
                 if (connected) {
+                    CoreProcessManager.refreshProxyPort()
+                    val port = if (proxyPort > 0) proxyPort else CoreProcessManager.socksPort()
+                    val (user, pass) = CoreProcessManager.proxyCredentials()
+                    val intent = Intent(this@MainActivity, SmartVpnService::class.java).apply {
+                        action = SmartVpnService.ACTION_START
+                        putExtra(SmartVpnService.EXTRA_NODE_NAME, safeName)
+                        putExtra(SmartVpnService.EXTRA_SOCKS_PORT, port)
+                        putExtra(SmartVpnService.EXTRA_SOCKS_USER, user)
+                        putExtra(SmartVpnService.EXTRA_SOCKS_PASS, pass)
+                    }
                     val prepareIntent = VpnService.prepare(this@MainActivity)
                     if (prepareIntent != null) {
                         pendingStartAfterPermission = true
                         pendingNodeName = safeName
                         vpnPermissionLauncher.launch(prepareIntent)
                     } else {
-                        startVpnService(safeName)
+                        ContextCompat.startForegroundService(this@MainActivity, intent)
                     }
                 } else {
                     pendingStartAfterPermission = false

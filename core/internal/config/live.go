@@ -31,7 +31,7 @@ func BuildLiveConfig(nodes []model.Node, opts Options, ports []int, api, secret 
 		tags[n.ID] = tag
 		all = append(all, tag)
 		inTag := "probe-" + tag
-		in = append(in, map[string]any{"type": "mixed", "tag": inTag, "listen": "127.0.0.1", "listen_port": ports[i]})
+		in = append(in, probeInbound(inTag, ports[i]))
 		rules = append(rules, map[string]any{"inbound": []string{inTag}, "outbound": tag})
 	}
 	var out []any

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"new-vpn/core/internal/config"
 	"new-vpn/core/internal/model"
 	"new-vpn/core/internal/service"
 	"new-vpn/core/internal/state"
@@ -137,7 +138,7 @@ func NewHandler(mgr *service.Manager) http.Handler {
 		fileServer.ServeHTTP(w, r)
 	}))
 
-	return localOnly(mux)
+	return localOnly(tokenGuard(mux))
 }
 
 // localOnly не даёт чужим сайтам обращаться к API (CSRF, DNS rebinding).
@@ -147,6 +148,21 @@ func localOnly(next http.Handler) http.Handler {
 		origin := r.Header.Get("Origin")
 		if err != nil || (host != "127.0.0.1" && host != "localhost") || (origin != "" && origin != "http://"+r.Host) {
 			writeError(w, http.StatusForbidden, "Forbidden")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// tokenGuard требует X-NewVpn-Token на всех /api/* запросах, когда ядро запущено с
+// NEWVPN_API_TOKEN (Android: любое приложение телефона умеет стучаться на 127.0.0.1,
+// а заголовки Host/Origin он подделать может). Статика остаётся открытой — её отдаёт
+// только наш WebView, а токен UI получает из fragment URL, который на сервер не уходит.
+func tokenGuard(next http.Handler) http.Handler {
+	token := config.APITokenFromEnv()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token != "" && strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("X-NewVpn-Token") != token {
+			writeError(w, http.StatusForbidden, "Не авторизовано")
 			return
 		}
 		next.ServeHTTP(w, r)

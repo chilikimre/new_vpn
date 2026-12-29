@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"new-vpn/core/internal/secret"
 )
 
 // FindSingBox locates the sing-box executable next to the current binary, via SING_BOX_BIN, PATH, or ~/.local/bin.
@@ -68,7 +70,8 @@ func CheckConfig(ctx context.Context, cfgJSON []byte) error {
 	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		msg := strings.TrimSpace(string(out))
+		// The config may embed the local proxy password; never surface it to the UI.
+		msg := secret.Redact(strings.TrimSpace(string(out)))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -156,7 +159,7 @@ func Start(ctx context.Context, cfgJSON []byte, port int, startupTimeout time.Du
 		select {
 		case <-inst.done:
 			_ = os.Remove(cfgPath)
-			msg := strings.TrimSpace(inst.stderr.String())
+			msg := secret.Redact(strings.TrimSpace(inst.stderr.String()))
 			if msg == "" && inst.exitErr != nil {
 				msg = inst.exitErr.Error()
 			}
@@ -176,7 +179,8 @@ func Start(ctx context.Context, cfgJSON []byte, port int, startupTimeout time.Du
 	}
 
 	_ = inst.Stop()
-	return nil, fmt.Errorf("sing-box did not open port %d within %s (%s)", port, startupTimeout, strings.TrimSpace(inst.stderr.String()))
+	return nil, fmt.Errorf("sing-box did not open port %d within %s (%s)", port, startupTimeout,
+		secret.Redact(strings.TrimSpace(inst.stderr.String())))
 }
 
 // Port returns the local proxy port sing-box is listening on.

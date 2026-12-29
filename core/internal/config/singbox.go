@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"new-vpn/core/internal/model"
@@ -109,7 +108,6 @@ func BuildSingBoxConfig(nodes []model.Node, opts Options) ([]byte, error) {
 		{"protocol": "dns", "action": "hijack-dns"},
 		{"ip_is_private": true, "outbound": "direct"},
 	}
-
 	if opts.SplitRussia {
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{
@@ -139,14 +137,7 @@ func BuildSingBoxConfig(nodes []model.Node, opts Options) ([]byte, error) {
 		"log": map[string]any{
 			"level": opts.LogLevel,
 		},
-		"inbounds": []map[string]any{
-			{
-				"type":        "mixed",
-				"tag":         "mixed-in",
-				"listen":      "127.0.0.1",
-				"listen_port": opts.MixedPort,
-			},
-		},
+		"inbounds":  []map[string]any{mixedInbound(opts.MixedPort)},
 		"outbounds": allOutbounds,
 		"route":     route,
 	}
@@ -159,7 +150,32 @@ func BuildSingBoxConfig(nodes []model.Node, opts Options) ([]byte, error) {
 }
 
 func isAndroidEnv() bool {
-	return os.Getenv("NEWVPN_ANDROID") == "1"
+	return IsAndroid()
+}
+
+// mixedInbound builds a local mixed (HTTP+SOCKS5) inbound, protected by credentials
+// whenever NEWVPN_PROXY_USER/NEWVPN_PROXY_PASS are set (Android hardening).
+func mixedInbound(port int) map[string]any {
+	in := map[string]any{
+		"type":        "mixed",
+		"tag":         "mixed-in",
+		"listen":      "127.0.0.1",
+		"listen_port": port,
+	}
+	ApplyEnvAuth(in)
+	return in
+}
+
+// probeInbound builds a per-node local mixed inbound used for probing, with the same auth rules.
+func probeInbound(tag string, port int) map[string]any {
+	in := map[string]any{
+		"type":        "mixed",
+		"tag":         tag,
+		"listen":      "127.0.0.1",
+		"listen_port": port,
+	}
+	ApplyEnvAuth(in)
+	return in
 }
 
 func androidLiveDNSConfig() map[string]any {
@@ -209,12 +225,7 @@ func BuildMultiNodeProbeConfig(entries []MultiProbeEntry) ([]byte, error) {
 		if !ok {
 			continue
 		}
-		inbounds = append(inbounds, map[string]any{
-			"type":        "mixed",
-			"tag":         inTag,
-			"listen":      "127.0.0.1",
-			"listen_port": e.Port,
-		})
+		inbounds = append(inbounds, probeInbound(inTag, e.Port))
 		outbounds = append(outbounds, ob)
 		rules = append(rules, map[string]any{
 			"inbound":  []string{inTag},
@@ -269,12 +280,7 @@ func BuildSingleNodeProbeConfig(node model.Node, listenPort int) ([]byte, error)
 			"level": "error",
 		},
 		"inbounds": []map[string]any{
-			{
-				"type":        "mixed",
-				"tag":         "probe-in",
-				"listen":      "127.0.0.1",
-				"listen_port": listenPort,
-			},
+			probeInbound("probe-in", listenPort),
 		},
 		"outbounds": []map[string]any{
 			ob,

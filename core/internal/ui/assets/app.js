@@ -6,17 +6,25 @@ let statePollTimer = null;
 let stateSeq = 0;
 let lastBridgeConnected = null;
 let lastBridgeNode = '';
+let lastBridgePort = 0;
+
+function currentProxyPort() {
+  const match = /:(\d+)$/.exec((appState && appState.proxy_address) || '');
+  return match ? parseInt(match[1], 10) : 0;
+}
 
 function notifyAndroidBridge() {
   const bridge = window.AndroidBridge;
   if (!bridge || !appState) return;
   const connected = !!appState.connected;
   const nodeName = (appState.active_node_name || '').replace(/^Автовыбор · /, '');
-  if (connected !== lastBridgeConnected || (connected && nodeName !== lastBridgeNode)) {
+  const port = currentProxyPort();
+  if (connected !== lastBridgeConnected || (connected && (nodeName !== lastBridgeNode || port !== lastBridgePort))) {
     lastBridgeConnected = connected;
     lastBridgeNode = nodeName;
+    lastBridgePort = port;
     try {
-      bridge.onConnectionChanged(connected, nodeName);
+      bridge.onConnectionChanged(connected, nodeName, port);
     } catch (e) { /* ignore */ }
   }
 }
@@ -73,8 +81,20 @@ function showToast(text) {
   showToast._t = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
+// Android hardening: the host app passes the per-launch API token via the URL fragment
+// (#token=...), which browsers never send to the server. Desktop UI has no fragment.
+const API_TOKEN = (function () {
+  try {
+    const hash = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+    return hash.get('token') || '';
+  } catch (e) {
+    return '';
+  }
+})();
+
 async function api(path, method = 'GET', body = null) {
   const opts = { method, headers: {}, cache: 'no-store' };
+  if (API_TOKEN) opts.headers['X-NewVpn-Token'] = API_TOKEN;
   if (body !== null) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -88,9 +89,16 @@ func runUI(args []string) {
 		os.Exit(1)
 	}
 
-	ln, err := net.Listen("tcp", *addr)
+	// Android: any app on the device can dial 127.0.0.1, so bind the API to an
+	// ephemeral port the host app discovers through the runtime file. Desktop keeps 8799.
+	listenAddr := *addr
+	if config.IsAndroid() {
+		listenAddr = "127.0.0.1:0"
+	}
+	config.RemoveRuntimeFile()
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		// If default port is busy, fall back to any free local port.
+		// If the requested port is busy, fall back to any free local port.
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Не удалось открыть локальный порт: %v\n", err)
@@ -99,6 +107,12 @@ func runUI(args []string) {
 	}
 	actualAddr := ln.Addr().String()
 	uiURL := "http://" + actualAddr
+	if host, portStr, splitErr := net.SplitHostPort(actualAddr); splitErr == nil {
+		_ = host
+		if port, convErr := strconv.Atoi(portStr); convErr == nil {
+			config.SetAPIPort(port)
+		}
+	}
 
 	srv := &http.Server{
 		Handler:           api.NewHandler(mgr),

@@ -27,6 +27,8 @@ class SmartVpnService : VpnService() {
         const val ACTION_STOP_FROM_NOTIF = "com.newvpn.app.action.STOP_VPN_NOTIF"
         const val EXTRA_NODE_NAME = "node_name"
         const val EXTRA_SOCKS_PORT = "socks_port"
+        const val EXTRA_SOCKS_USER = "socks_user"
+        const val EXTRA_SOCKS_PASS = "socks_pass"
 
         // Russian apps that block access or misbehave when their traffic goes through a VPN
         // interface (Gosuslugi returns 403 / "turn off VPN"). Excluded packages are routed
@@ -59,6 +61,7 @@ class SmartVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var activeNodeName: String = ""
+    private var activeSocksPort: Int = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -72,8 +75,11 @@ class SmartVpnService : VpnService() {
             }
             else -> {
                 val nodeName = intent?.getStringExtra(EXTRA_NODE_NAME).orEmpty()
-                val socksPort = intent?.getIntExtra(EXTRA_SOCKS_PORT, 10808) ?: 10808
-                startOrUpdateTunnel(nodeName, socksPort)
+                val socksPort = intent?.getIntExtra(EXTRA_SOCKS_PORT, CoreProcessManager.socksPort())
+                    ?: CoreProcessManager.socksPort()
+                val socksUser = intent?.getStringExtra(EXTRA_SOCKS_USER).orEmpty()
+                val socksPass = intent?.getStringExtra(EXTRA_SOCKS_PASS).orEmpty()
+                startOrUpdateTunnel(nodeName, socksPort, socksUser, socksPass)
                 return START_STICKY
             }
         }
@@ -89,15 +95,24 @@ class SmartVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun startOrUpdateTunnel(nodeName: String, socksPort: Int) {
+    private fun startOrUpdateTunnel(nodeName: String, socksPort: Int, socksUser: String, socksPass: String) {
         activeNodeName = nodeName
         ensureNotificationChannel()
         val notif = buildNotification(nodeName)
 
-        if (tunInterface != null && isRunning) {
+        if (tunInterface != null && isRunning && activeSocksPort == socksPort) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID, notif)
             return
+        }
+
+        // The core randomizes the local proxy port on every connect, so a changed port
+        // means the previous tunnel points at a dead socket: tear it down and rebuild.
+        if (tunInterface != null && activeSocksPort != socksPort) {
+            runCatching { if (TProxyService.TProxyIsRunning()) TProxyService.TProxyStopService() }
+            runCatching { tunInterface?.close() }
+            tunInterface = null
+            isRunning = false
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -134,6 +149,13 @@ class SmartVpnService : VpnService() {
         tunInterface = tun
 
         val configFile = File(cacheDir, "tproxy.conf")
+        // hev-socks5-tunnel requires both fields together ("Must be set both socks5
+        // username and password!"), and empty credentials mean no auth (desktop parity).
+        val authLines = if (socksUser.isNotBlank() && socksPass.isNotBlank()) {
+            "\n  username: '$socksUser'\n  password: '$socksPass'"
+        } else {
+            ""
+        }
         val configText = """
             misc:
               task-stack-size: 81920
@@ -142,7 +164,7 @@ class SmartVpnService : VpnService() {
             socks5:
               port: $socksPort
               address: '127.0.0.1'
-              udp: 'udp'
+              udp: 'udp'$authLines
             mapdns:
               address: 198.18.0.2
               port: 53
@@ -160,7 +182,8 @@ class SmartVpnService : VpnService() {
                 return
             }
             isRunning = true
-            Log.i(TAG, "TUN tunnel started -> 127.0.0.1:$socksPort")
+            activeSocksPort = socksPort
+            Log.i(TAG, "TUN tunnel started -> 127.0.0.1:$socksPort (auth=${socksPass.isNotBlank()})")
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to start hev-socks5-tunnel", e)
             stopTunnel(notifyCore = false)
@@ -169,6 +192,7 @@ class SmartVpnService : VpnService() {
 
     private fun stopTunnel(notifyCore: Boolean) {
         isRunning = false
+        activeSocksPort = 0
         runCatching {
             if (TProxyService.TProxyIsRunning()) {
                 TProxyService.TProxyStopService()
@@ -176,6 +200,8 @@ class SmartVpnService : VpnService() {
         }
         runCatching { tunInterface?.close() }
         tunInterface = null
+        // The on-disk tunnel config embeds the one-shot proxy password.
+        runCatching { File(cacheDir, "tproxy.conf").delete() }
 
         if (notifyCore) {
             CoreProcessManager.requestDisconnectAsync()

@@ -44,21 +44,22 @@ type StatusSnapshot struct {
 
 // Manager coordinates subscriptions, probing, diagnostics, and the sing-box tunnel.
 type Manager struct {
-	mu              sync.Mutex
-	store           *state.Store
-	data            state.AppData
-	inst            *runner.Instance
-	auto            *auto
-	connectedSince  *time.Time
-	connecting      bool
-	connectCancel   context.CancelFunc
-	connectProgress *ConnectProgress
-	probing         bool
-	diagnosing      bool
-	sysProxyActive  bool
-	activeNodeName  string
-	activePool      int
-	lastError       string
+	mu               sync.Mutex
+	store            *state.Store
+	data             state.AppData
+	inst             *runner.Instance
+	auto             *auto
+	connectedSince   *time.Time
+	connecting       bool
+	connectCancel    context.CancelFunc
+	connectProgress  *ConnectProgress
+	probing          bool
+	diagnosing       bool
+	sysProxyActive   bool
+	activeNodeName   string
+	activePool       int
+	runtimeProxyPort int // actual bound mixed port (randomized per connect on Android)
+	lastError        string
 }
 
 // NewManager initializes the Manager and loads saved state.
@@ -335,7 +336,14 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 		return snap, err
 	}
 
-	proxyAddr := fmt.Sprintf("127.0.0.1:%d", settings.MixedPort)
+	// startAuto may re-allocate the mixed port (Android randomizes it); the instance
+	// knows the port it actually waited for, so trust it over our own copy of Options.
+	actualProxyPort := cfgOpts.MixedPort
+	if inst != nil && inst.Port() > 0 {
+		actualProxyPort = inst.Port()
+	}
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", actualProxyPort)
+	config.SetProxyPort(actualProxyPort)
 	sysProxyActive := false
 	var sysProxyWarn string
 	if sysproxy.Supported() {
@@ -355,6 +363,7 @@ func (m *Manager) Connect(ctx context.Context, runProbe bool) (StatusSnapshot, e
 	defer m.mu.Unlock()
 	clearConnectLocked()
 	m.inst, m.auto = inst, au
+	m.runtimeProxyPort = actualProxyPort
 	m.connectedSince = &now
 	m.sysProxyActive = sysProxyActive
 	m.publishLocked(au)
@@ -432,6 +441,8 @@ func (m *Manager) stopAutoLocked() {
 		_ = m.inst.Stop()
 		m.inst = nil
 	}
+	m.runtimeProxyPort = 0
+	config.SetProxyPort(0)
 }
 
 // watchInstance tracks unexpected sing-box process termination and cleans up state and system proxy.
@@ -450,12 +461,14 @@ func (m *Manager) watchInstance(inst *runner.Instance, au *auto) {
 	m.connectedSince = nil
 	m.activePool = 0
 	m.activeNodeName = ""
+	m.runtimeProxyPort = 0
+	config.SetProxyPort(0)
 	if m.sysProxyActive || sysproxy.Supported() {
 		_ = sysproxy.Disable()
 		m.sysProxyActive = false
 	}
 	msg := "Ядро sing-box неожиданно остановилось"
-	if logs := strings.TrimSpace(inst.Logs()); logs != "" {
+	if logs := strings.TrimSpace(config.Redact(inst.Logs())); logs != "" {
 		lines := strings.Split(logs, "\n")
 		lastLine := strings.TrimSpace(lines[len(lines)-1])
 		if lastLine != "" {
@@ -574,7 +587,7 @@ func (m *Manager) Logs() string {
 	if m.inst == nil {
 		return "Туннель остановлен."
 	}
-	logs := m.inst.Logs()
+	logs := config.Redact(m.inst.Logs())
 	if logs == "" {
 		return "Туннель работает без ошибок."
 	}
@@ -589,7 +602,11 @@ func (m *Manager) setError(msg string) {
 
 func (m *Manager) snapshotLocked() StatusSnapshot {
 	connected := m.inst != nil
-	proxyAddr := fmt.Sprintf("127.0.0.1:%d", m.data.Settings.MixedPort)
+	port := m.runtimeProxyPort
+	if port == 0 {
+		port = m.data.Settings.MixedPort
+	}
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", port)
 	activeName := m.activeNodeName
 	if activeName == "" {
 		activeName = m.resolveDisplayNameLocked()
