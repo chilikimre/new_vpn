@@ -81,7 +81,7 @@ jobs:
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        run: gradle assembleDebug assembleRelease --no-daemon
+        run: gradle testReleaseUnitTest assembleDebug assembleRelease --no-daemon
 
       - name: Verify release signing (apksigner)
         run: |

@@ -62,8 +62,17 @@ class SmartVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var activeNodeName: String = ""
     private var activeSocksPort: Int = 0
+    private var activeSocksUser: String = ""
+    private var activeSocksPass: String = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // START_STICKY can redeliver a null intent after Android recreates this
+        // service. The old one-shot credentials are not available then; never start
+        // hev with a fallback port or reuse an earlier tproxy.conf.
+        if (intent == null) {
+            stopTunnel(notifyCore = false)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopTunnel(notifyCore = false)
@@ -100,7 +109,8 @@ class SmartVpnService : VpnService() {
         ensureNotificationChannel()
         val notif = buildNotification(nodeName)
 
-        if (tunInterface != null && isRunning && activeSocksPort == socksPort) {
+        if (tunInterface != null && isRunning && activeSocksPort == socksPort &&
+            activeSocksUser == socksUser && activeSocksPass == socksPass) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID, notif)
             return
@@ -113,6 +123,16 @@ class SmartVpnService : VpnService() {
             runCatching { tunInterface?.close() }
             tunInterface = null
             isRunning = false
+        }
+        if (tunInterface != null && isRunning &&
+            (activeSocksUser != socksUser || activeSocksPass != socksPass)) {
+            runCatching { if (TProxyService.TProxyIsRunning()) TProxyService.TProxyStopService() }
+            runCatching { tunInterface?.close() }
+            tunInterface = null
+            isRunning = false
+            activeSocksPort = 0
+            activeSocksUser = ""
+            activeSocksPass = ""
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -149,32 +169,15 @@ class SmartVpnService : VpnService() {
         tunInterface = tun
 
         val configFile = File(cacheDir, "tproxy.conf")
-        // hev-socks5-tunnel requires both fields together ("Must be set both socks5
-        // username and password!"), and empty credentials mean no auth (desktop parity).
-        val authLines = if (socksUser.isNotBlank() && socksPass.isNotBlank()) {
-            "\n  username: '$socksUser'\n  password: '$socksPass'"
-        } else {
-            ""
-        }
-        val configText = """
-            misc:
-              task-stack-size: 81920
-            tunnel:
-              mtu: 8500
-            socks5:
-              port: $socksPort
-              address: '127.0.0.1'
-              udp: 'udp'$authLines
-            mapdns:
-              address: 198.18.0.2
-              port: 53
-              network: 100.64.0.0
-              netmask: 255.192.0.0
-              cache-size: 10000
-        """.trimIndent() + "\n"
+        val configText = HevTProxyConfig.render(socksPort, socksUser, socksPass)
 
         try {
+            // Replace any prior one-shot config before starting the native service.
+            if (configFile.exists() && !configFile.delete()) {
+                throw IllegalStateException("Could not remove stale tproxy.conf")
+            }
             configFile.writeText(configText)
+            Log.i(TAG, "Generated tproxy.conf: ${HevTProxyConfig.redactedSummary(socksPort, socksUser, socksPass)}")
             val ok = TProxyService.TProxyStartService(configFile.absolutePath, tun.fd)
             if (!ok) {
                 Log.e(TAG, "TProxyStartService returned false")
@@ -183,6 +186,8 @@ class SmartVpnService : VpnService() {
             }
             isRunning = true
             activeSocksPort = socksPort
+            activeSocksUser = socksUser
+            activeSocksPass = socksPass
             Log.i(TAG, "TUN tunnel started -> 127.0.0.1:$socksPort (auth=${socksPass.isNotBlank()})")
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to start hev-socks5-tunnel", e)
@@ -193,6 +198,8 @@ class SmartVpnService : VpnService() {
     private fun stopTunnel(notifyCore: Boolean) {
         isRunning = false
         activeSocksPort = 0
+        activeSocksUser = ""
+        activeSocksPass = ""
         runCatching {
             if (TProxyService.TProxyIsRunning()) {
                 TProxyService.TProxyStopService()
