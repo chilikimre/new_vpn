@@ -8,7 +8,7 @@ internal object HevTProxyConfig {
             "SOCKS5 username and password must both be set or both be empty"
         }
         val auth = if (username.isNotBlank()) {
-            "\n  username: '$username'\n  password: '$password'"
+            "\n              username: '$username'\n              password: '$password'"
         } else {
             ""
         }
