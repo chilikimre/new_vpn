@@ -18,3 +18,15 @@ cd /mnt/d/new-vpn/core
 go test ./...
 go run ./cmd/vpn-doctor diagnose
 ```
+
+## Android (тестовая версия)
+
+[Скачать APK](https://github.com/chilikimre/new_vpn/releases) (Android 10+, arm64).
+
+1. Откройте файл и разрешите установку из этого источника.
+2. Вставьте свой ключ или ссылку подписки и нажмите «Подключить».
+3. Разрешите VPN.
+
+Серверы в приложение не входят. Версия тестовая.
+
+Внутри используются [sing-box](https://github.com/SagerNet/sing-box) (GPL-3.0) и [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) (MIT).
